@@ -4829,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "valnivo-console"
-version = "0.17.4"
+version = "0.17.5"
 dependencies = [
  "enigo",
  "macos-accessibility-client",

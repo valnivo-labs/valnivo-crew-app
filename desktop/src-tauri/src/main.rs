@@ -56,9 +56,36 @@ fn forward(origin: &str, path: &str, body: Option<String>) -> Result<(u16, Strin
     }
 }
 
+/// Kabil 28 Nov (meeting 30): a meeting's call (Jitsi) does not hold inside the app's web view (WebKit): it reloaded every 20 s and
+/// left Kabil muted. The meeting page asks the app to open that meeting in the normal browser instead. Only a meeting number goes
+/// in, only Valnivo Crew's own page may ask, and only the meeting page's address on crew.valnivo.eu comes out: never any other URL.
+#[tauri::command]
+fn open_meeting(app: tauri::AppHandle, window: tauri::WebviewWindow, id: u64) -> Result<(), String> {
+    let url = window.url().map_err(|e| e.to_string())?;
+    if url.scheme() != "https" || url.host_str() != Some("crew.valnivo.eu") { return Err("not the app's page".into()); }
+    let target = meeting_url(id).ok_or("not a meeting number")?;
+    app.opener().open_url(target, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// The meeting page in the browser for a meeting number (1 to 1e9), else none.
+fn meeting_url(id: u64) -> Option<String> {
+    (1..=1_000_000_000).contains(&id).then(|| format!("https://crew.valnivo.eu/#/console/meet/{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::meeting_url;
+    #[test]
+    fn only_a_meeting_page_on_crew() {
+        assert_eq!(meeting_url(30).as_deref(), Some("https://crew.valnivo.eu/#/console/meet/30"));
+        assert_eq!(meeting_url(0), None);
+        assert_eq!(meeting_url(1_000_000_001), None);
+    }
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![helper])
+        .invoke_handler(tauri::generate_handler![helper, open_meeting])
         // a second launch brings the open window forward instead of starting another copy
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
