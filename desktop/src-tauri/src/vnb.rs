@@ -76,13 +76,13 @@ fn start(app: &AppHandle) {
         if let Ok(mut s) = st.saved.lock() {
             s.cred = Some(c.clone());
             write(&st.file, &s);
-        }
+        };                                                // a statement: the lock guard ends before `st`
     });
     let _guard = tauri::async_runtime::handle().inner().enter();
     let c = Connector::start(cred, opts, on_rotate);
     if let Ok(mut g) = st.conn.lock() {
         *g = Some(c);
-    }
+    };
 }
 
 fn stop(app: &AppHandle) {
