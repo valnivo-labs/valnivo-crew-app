@@ -1,0 +1,17 @@
+[package]
+name = "vnb-connector"
+version = "1.2.0"
+description = "Valnivo Network Bridge connector, built into the Valnivo Crew app (card 1071). Same vnb.v1 protocol as web/static/vnb/valnivo-vnb-connector.mjs."
+edition = "2021"
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vnb-pair"
+description = "Enables the vnb_pair command without any pre-configured scope."
+commands.allow = ["vnb_pair"]
+
+[[permission]]
+identifier = "deny-vnb-pair"
+description = "Denies the vnb_pair command without any pre-configured scope."
+commands.deny = ["vnb_pair"]

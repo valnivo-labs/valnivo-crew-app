@@ -9,6 +9,15 @@ People on 0.9.0 install 0.10.0 once from the downloads page (that build has no u
 What the app adds over the browser tab: its own window and Dock / taskbar icon, remembered size and place, one copy at a time
 (opening it again brings the window forward), and links to other sites open in your normal browser. The page may show a notification, set the Dock badge, read the app version, and install a signed update. No other command is exposed.
 
+## Network access (from 0.18.0, card 1071)
+
+Settings › Network access › **This computer** › *Use this computer for Network access*: agents can reach the sites the organization
+chooses (and, if you allow it, your local networks and some localhost apps) through this computer's own connection, VPN included.
+The app pairs itself with the code the page asks for, keeps the secret in its data folder, and connects out to Crew only (no open port).
+The connector is `vnb-connector/` (Rust, the same protocol and rules as the Node connector in the main repo); the commands the page may
+call are `vnb_state`, `vnb_pair`, `vnb_set` and `vnb_forget` (`src-tauri/src/vnb.rs`, `capabilities/default.json`), never one that
+returns the secret. Switch it off in the same place; *Remove this computer* also removes it in Crew.
+
 ## Give control (from 0.11.0)
 
 When you share your **entire screen** in a chat and press **Give control**, the chat's agent clicks and types on your computer

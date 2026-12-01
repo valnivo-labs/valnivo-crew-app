@@ -7,6 +7,7 @@
 
 mod control;
 mod input_guard;
+mod vnb;
 
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
@@ -85,7 +86,7 @@ mod tests {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![helper, open_meeting])
+        .invoke_handler(tauri::generate_handler![helper, open_meeting, vnb::vnb_state, vnb::vnb_pair, vnb::vnb_set, vnb::vnb_forget])
         // a second launch brings the open window forward instead of starting another copy
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -102,6 +103,8 @@ fn main() {
         .setup(|app| {
             // Kabil 17 Nov: Give control is built into the app (control.rs); the separate helper stays the fallback for a browser
             let _ = control::start(app.handle().clone());
+            // card 1071: Network access built into the app (vnb.rs): reconnects when the person had it on
+            vnb::init(app.handle());
             let home: Url = HOME.parse().expect("the Console address");
             let handle = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))

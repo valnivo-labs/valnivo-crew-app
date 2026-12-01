@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vnb-state"
+description = "Enables the vnb_state command without any pre-configured scope."
+commands.allow = ["vnb_state"]
+
+[[permission]]
+identifier = "deny-vnb-state"
+description = "Denies the vnb_state command without any pre-configured scope."
+commands.deny = ["vnb_state"]

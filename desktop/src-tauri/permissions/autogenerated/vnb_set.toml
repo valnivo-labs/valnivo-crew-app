@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vnb-set"
+description = "Enables the vnb_set command without any pre-configured scope."
+commands.allow = ["vnb_set"]
+
+[[permission]]
+identifier = "deny-vnb-set"
+description = "Denies the vnb_set command without any pre-configured scope."
+commands.deny = ["vnb_set"]

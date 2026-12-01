@@ -1,6 +1,6 @@
 [package]
 name = "valnivo-console"
-version = "0.17.5"
+version = "0.18.0"
 description = "Valnivo Crew as an app for macOS and Windows"
 edition = "2021"
 publish = false
@@ -19,6 +19,7 @@ tauri-plugin-process = "2"
 serde_json = "1"
 enigo = "0.2"          # Give control, built into the app (src/control.rs): real mouse and keyboard input
 ureq = { version = "2", default-features = false, features = ["tls"] }   # audit 17 Nov: the app checks the grant's pass with the Console (HTTPS)
+vnb-connector = { path = "../vnb-connector" }   # card 1071: Network access built into the app (src/vnb.rs)
 tiny_http = "0.12"     # the local control service on 127.0.0.1:47614 (same protocol as desktop-helper)   # tauri::generate_context! expands to serde_json::json! once plugins.updater is in tauri.conf.json
 
 [profile.release]
