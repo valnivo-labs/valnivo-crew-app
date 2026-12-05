@@ -1,6 +1,6 @@
 [package]
 name = "valnivo-console"
-version = "0.18.0"
+version = "0.19.0"
 description = "Valnivo Crew as an app for macOS and Windows"
 edition = "2021"
 publish = false
@@ -11,11 +11,13 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }   # a valnivo-crew:// link to a second launch reaches the open app
 tauri-plugin-window-state = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-deep-link = "2"   # Kabil 4 Dec: valnivo-crew:// brings the browser sign-in back (src/signin.rs)
+getrandom = "0.2"             # the sign-in state (src/signin.rs)
 serde_json = "1"
 enigo = "0.2"          # Give control, built into the app (src/control.rs): real mouse and keyboard input
 ureq = { version = "2", default-features = false, features = ["tls"] }   # audit 17 Nov: the app checks the grant's pass with the Console (HTTPS)

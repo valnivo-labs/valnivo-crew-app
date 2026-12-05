@@ -6,13 +6,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod signin;
 mod input_guard;
 mod vnb;
 
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
-const HOME: &str = "https://crew.valnivo.eu/ui/";   // Kabil 17 Nov: the crew app moved here; console.valnivo.eu becomes the testing app
+const HOME: &str = "https://crew.valnivo.eu/";   // Kabil 17 Nov: the crew app moved here. 4 Dec: "/" is the app signed in, the public site signed out
 
 /// Pages that stay in the app window: the Console itself and Valnivo's own hosts (the shared desktop view); local schemes
 /// the page uses for downloads and previews.
@@ -86,7 +87,7 @@ mod tests {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![helper, open_meeting, vnb::vnb_state, vnb::vnb_pair, vnb::vnb_set, vnb::vnb_forget])
+        .invoke_handler(tauri::generate_handler![helper, open_meeting, vnb::vnb_state, vnb::vnb_pair, vnb::vnb_set, vnb::vnb_forget, signin::google_signin])
         // a second launch brings the open window forward instead of starting another copy
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -95,6 +96,8 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        // Kabil 4 Dec: valnivo-crew:// links from the browser sign-in (src/signin.rs); after single_instance, which forwards them
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -105,6 +108,14 @@ fn main() {
             let _ = control::start(app.handle().clone());
             // card 1071: Network access built into the app (vnb.rs): reconnects when the person had it on
             vnb::init(app.handle());
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                // Windows and Linux: make sure valnivo-crew:// opens this copy (macOS takes it from the app bundle)
+                #[cfg(any(windows, target_os = "linux"))]
+                let _ = app.deep_link().register_all();
+                let h = app.handle().clone();
+                app.deep_link().on_open_url(move |event| signin::on_links(&h, event.urls()));
+            }
             let home: Url = HOME.parse().expect("the Console address");
             let handle = app.handle().clone();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))

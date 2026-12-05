@@ -9,6 +9,13 @@ People on 0.9.0 install 0.10.0 once from the downloads page (that build has no u
 What the app adds over the browser tab: its own window and Dock / taskbar icon, remembered size and place, one copy at a time
 (opening it again brings the window forward), and links to other sites open in your normal browser. The page may show a notification, set the Dock badge, read the app version, and install a signed update. No other command is exposed.
 
+## Sign in with Google (from 0.19.0)
+
+Google does not allow its sign-in inside an app's window, so **Sign in with Google** in the app opens Valnivo Crew's sign-in in your
+normal browser. Sign in there (with Google, or a password; if that browser is already signed in it goes straight on). The browser then
+asks to open Valnivo Crew and hands it a one-time code; the app's window signs in with it. The code works once, for two minutes, and only
+for the sign-in this copy of the app started (`src-tauri/src/signin.rs`, server side `/auth/desktop/*` in `src/auth.ts`).
+
 ## Network access (from 0.18.0, card 1071)
 
 Settings › Network access › **This computer** › *Use this computer for Network access*: agents can reach the sites the organization
