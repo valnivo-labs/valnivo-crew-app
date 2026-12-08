@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Nothing for the page beyond this: Valnivo Crew (crew.valnivo.eu) may show a notification, set the Dock badge, read the app version, and check, download and install a signed update, then restart, reach the app's own screen helper (Give control) through the app, and open one of its meetings in the normal browser. No other command, no other site, and switch this computer's Network access on or off (pair, state, settings, forget: never its secret), and start Sign in with Google in the normal browser.",
+  "description": "Nothing for the page beyond this: Valnivo Crew (crew.valnivo.eu) may show a notification, set the Dock badge, read the app version, and check, download and install a signed update, then restart, reach the app's own screen helper (Give control) through the app, and open one of its meetings in the normal browser. No other command, no other site, and switch this computer's Network access on or off (pair, state, settings, forget: never its secret), and start Sign in with Google in the normal browser, and tell the app its light or dark theme so the title bar matches.",
   "windows": [
     "main"
   ],
@@ -22,6 +22,7 @@
     "allow-vnb-pair",
     "allow-vnb-set",
     "allow-vnb-forget",
-    "allow-google-signin"
+    "allow-google-signin",
+    "allow-set-look"
   ]
 }

@@ -11,6 +11,7 @@ mod input_guard;
 mod vnb;
 
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use valnivo_console::look::{Look, PAGE_SCRIPT};
 use tauri_plugin_opener::OpenerExt;
 
 const HOME: &str = "https://crew.valnivo.eu/";   // Kabil 17 Nov: the crew app moved here. 4 Dec: "/" is the app signed in, the public site signed out
@@ -74,6 +75,40 @@ fn meeting_url(id: u64) -> Option<String> {
     (1..=1_000_000_000).contains(&id).then(|| format!("https://crew.valnivo.eu/#/console/meet/{id}"))
 }
 
+/// Kabil 8 Dec: the title bar follows the theme picked in Crew. The page (PAGE_SCRIPT) says "light" or "dark"; the app sets the
+/// window frame and background to match and keeps the word for the next start, so the frame opens in the right colour.
+/// Only Valnivo Crew's own site may ask; nothing but those two words goes in.
+#[tauri::command]
+fn set_look(app: tauri::AppHandle, window: tauri::WebviewWindow, look: String) -> Result<(), String> {
+    let url = window.url().map_err(|e| e.to_string())?;
+    if url.scheme() != "https" || url.host_str() != Some("crew.valnivo.eu") { return Err("not the app's page".into()); }
+    let look = Look::parse(&look).ok_or("not a theme")?;
+    apply_look(&window, look);
+    if let Ok(dir) = app.path().app_config_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("look"), look.word());
+    }
+    Ok(())
+}
+
+fn apply_look(window: &tauri::WebviewWindow, look: Look) {
+    let (r, g, b) = look.bg();
+    let _ = window.set_theme(Some(tauri_theme(look)));
+    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+    #[cfg(windows)]
+    caption::set(window, look);
+}
+
+fn tauri_theme(look: Look) -> tauri::Theme {
+    match look { Look::Dark => tauri::Theme::Dark, Look::Light => tauri::Theme::Light }
+}
+
+/// The theme kept from the last run (dark when there is none).
+fn saved_look(app: &tauri::AppHandle) -> Look {
+    let text = app.path().app_config_dir().ok().and_then(|d| std::fs::read_to_string(d.join("look")).ok());
+    Look::saved(text.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::meeting_url;
@@ -87,7 +122,7 @@ mod tests {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![helper, open_meeting, vnb::vnb_state, vnb::vnb_pair, vnb::vnb_set, vnb::vnb_forget, signin::google_signin])
+        .invoke_handler(tauri::generate_handler![helper, open_meeting, vnb::vnb_state, vnb::vnb_pair, vnb::vnb_set, vnb::vnb_forget, signin::google_signin, set_look])
         // a second launch brings the open window forward instead of starting another copy
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -116,15 +151,18 @@ fn main() {
                 let h = app.handle().clone();
                 app.deep_link().on_open_url(move |event| signin::on_links(&h, event.urls()));
             }
-            let home: Url = HOME.parse().expect("the Console address");
+            let home: Url = HOME.parse().expect("Crew address");
             let handle = app.handle().clone();
+            let look = saved_look(app.handle());
+            let (r, g, b) = look.bg();
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
                 .title("Valnivo Crew")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(720.0, 520.0)
-                // dark title bar and window background to match the dark Console (#0a0b0d)
-                .theme(Some(tauri::Theme::Dark))
-                .background_color(tauri::window::Color(10, 11, 13, 255))
+                // title bar and window background in the theme Crew showed last time; the page corrects it if it changed (set_look)
+                .theme(Some(tauri_theme(look)))
+                .background_color(tauri::window::Color(r, g, b, 255))
+                .initialization_script(PAGE_SCRIPT)
                 // on Windows Tauri's own drop handler takes file drops away from the page: let the page get them
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| {
@@ -139,7 +177,7 @@ fn main() {
                 .build()?;
             // Theme::Dark does not set the caption color. Windows 11 can still paint a light bar.
             #[cfg(windows)]
-            caption::install(&window);
+            caption::install(&window, look);
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -150,7 +188,16 @@ fn main() {
 /// without a Windows machine. A failed call is ignored: the window stays open on the theme already set.
 #[cfg(windows)]
 mod caption {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use valnivo_console::caption::{attempts, dwm_accepted, ATTR_IMMERSIVE};
+    use valnivo_console::look::Look;
+
+    /// The theme the caption is painted in; Windows repaints on focus and size, so the last one is kept here.
+    static LIGHT: AtomicBool = AtomicBool::new(false);
+
+    fn current() -> Look {
+        if LIGHT.load(Ordering::Relaxed) { Look::Light } else { Look::Dark }
+    }
 
     fn set_dwm(hwnd: isize, attr: u32, value: u32) -> bool {
         #[link(name = "dwmapi")]
@@ -177,8 +224,9 @@ mod caption {
         if hwnd == 0 {
             return;
         }
-        let immersive_ok = set_dwm(hwnd, ATTR_IMMERSIVE, 1);
-        for (attr, value) in attempts(immersive_ok) {
+        let look = current();
+        let immersive_ok = set_dwm(hwnd, ATTR_IMMERSIVE, valnivo_console::caption::immersive(look));
+        for (attr, value) in attempts(immersive_ok, look) {
             if attr == ATTR_IMMERSIVE {
                 continue;
             }
@@ -187,7 +235,8 @@ mod caption {
     }
 
     /// Paint once, and again when Windows rebuilds the caption (focus, size, scale).
-    pub fn install(window: &tauri::WebviewWindow) {
+    pub fn install(window: &tauri::WebviewWindow, look: Look) {
+        LIGHT.store(look == Look::Light, Ordering::Relaxed);
         let Ok(hwnd) = window.hwnd() else {
             return;
         };
@@ -208,5 +257,13 @@ mod caption {
                 paint(hwnd.0 as isize);
             }
         });
+    }
+
+    /// The page switched theme: repaint now in the new colours.
+    pub fn set(window: &tauri::WebviewWindow, look: Look) {
+        LIGHT.store(look == Look::Light, Ordering::Relaxed);
+        if let Ok(hwnd) = window.hwnd() {
+            paint(hwnd.0 as isize);
+        }
     }
 }

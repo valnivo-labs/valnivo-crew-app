@@ -1,6 +1,6 @@
 # Valnivo Crew for macOS and Windows
 
-The Console as an app: one window on <https://console.valnivo.eu/ui/>, the same Console as in the browser, signed in with the
+Crew as an app: one window on <https://crew.valnivo.eu/ui/>, the same app as in the browser, signed in with the
 same account. It is a [Tauri 2](https://tauri.app) shell (Rust, the system's own web view: WebKit on macOS, WebView2 on Windows),
 so it is small. The page updates the next time the window loads. From 0.10.0 the window can update itself: Settings shows the installed version, Check for updates, and Update now. Later waits 24 hours before asking again. The check also runs in the background about every 6 hours and does not block launch.
 
@@ -29,7 +29,7 @@ returns the secret. Switch it off in the same place; *Remove this computer* also
 
 When you share your **entire screen** in a chat and press **Give control**, the chat's agent clicks and types on your computer
 for the time you picked. A web page cannot do that (no browser lets a site move your mouse), so the app does it: while it runs it
-answers the chat on `127.0.0.1:47614` (only on this computer, only for the Console's own pages), the same small protocol as the
+answers the chat on `127.0.0.1:47614` (only on this computer, only for Crew's own pages), the same small protocol as the
 separate `desktop-helper` that browser users install. Push the mouse into the **top-left corner** to stop it at once, or press
 **Take back control**.
 

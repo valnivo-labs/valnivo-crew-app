@@ -595,7 +595,7 @@ pub fn serve(port: u16, screens: impl Fn() -> Vec<Display> + Send + 'static, on_
                                 }
                             }
                             _ => {
-                                respond(req, 403, json!({"e": "pass", "why": "the Console did not confirm this grant"}), Some(&o), false);
+                                respond(req, 403, json!({"e": "pass", "why": "Crew did not confirm this grant"}), Some(&o), false);
                                 continue;
                             }
                         }
@@ -660,7 +660,7 @@ pub fn serve(port: u16, screens: impl Fn() -> Vec<Display> + Send + 'static, on_
                                         *g = None;
                                     }
                                     ig.until.store(1, std::sync::atomic::Ordering::SeqCst); // the watcher ends it (and takes the banner down)
-                                    return Err("control was taken back on the Console".into());
+                                    return Err("control was taken back on Crew".into());
                                 }
                             }
                         }
