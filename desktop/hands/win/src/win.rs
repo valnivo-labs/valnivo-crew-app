@@ -74,7 +74,7 @@ fn give_back(w: HWND) {
     let (began, took) = (ms(), front());
     for _ in 0..8 {
         // the person switched meanwhile, or another window is in front by now: theirs stays
-        if LAST.load(Ordering::Relaxed) > began || front() != took || unsafe { IsHungAppWindow(took) }.as_bool() {
+        if LAST.load(Ordering::Relaxed) > began || !front().is_invalid() && pid_of(front()) != pid_of(took) || unsafe { IsHungAppWindow(took) }.as_bool() {
             return;
         }
         unsafe {
@@ -442,11 +442,14 @@ impl Hands {
         unsafe { e.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| b.to_string()).unwrap_or_default() }
     }
     fn now_value(&self, e: &El) -> String {
+        self.text(e, 2_000_000)
+    }
+    fn text(&self, e: &El, most: i32) -> String {
         unsafe {
             if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                 return p.CurrentValue().map(|b| b.to_string()).unwrap_or_default();
             }
-            e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| p.DocumentRange()).and_then(|r| r.GetText(2_000_000)).map(|b| b.to_string()).unwrap_or_default()
+            e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| p.DocumentRange()).and_then(|r| r.GetText(if most > 20_000 && !self.in_console(e) { 20_000 } else { most })).map(|b| b.to_string()).unwrap_or_default()
         }
     }
     /// The page a browser window shows ("" for an app without pages).
@@ -494,7 +497,7 @@ impl Hands {
         k == UIA_EditControlTypeId || k == UIA_ComboBoxControlTypeId || k == UIA_DocumentControlTypeId && !web && !self.name_is_page(e)
     }
     fn name_is_page(&self, e: &El) -> bool {
-        let v = self.now_value(e);
+        let v = self.text(e, 16);
         ["http:", "https:", "file:", "app:", "vscode-file:", "data:"].iter().any(|s| v.starts_with(s)) && unsafe { e.CurrentClassName() }.is_ok_and(|c| !c.to_string().to_lowercase().contains("edit"))
     }
     fn secure(&mut self, w: HWND, e: &El) -> bool {
@@ -589,7 +592,7 @@ impl Hands {
             }
             if !v.is_empty() && v != label {
                 // of a command window the end counts
-                let tail = console(w).then(|| v.trim_end().chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+                let tail = console(w).then(|| v.trim_end().chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect::<String>());
                 o["v"] = json!(tail.unwrap_or_else(|| clip(&v, 160)));
             }
             if unsafe { e.CachedIsEnabled() }.is_ok_and(|b| !b.as_bool()) {
@@ -689,6 +692,17 @@ impl Hands {
     }
     fn is_file(&self, p: &El) -> bool {
         [UIA_ListItemControlTypeId, UIA_DataItemControlTypeId].contains(&self.kind(p))
+    }
+    fn in_console(&self, e: &El) -> bool {
+        let mut up = Some(e.clone());
+        for _ in 0..4 {
+            let Some(u) = up else { return false };
+            if unsafe { u.CurrentNativeWindowHandle() }.is_ok_and(|h| !h.is_invalid() && console(h)) {
+                return true;
+            }
+            up = self.parent(&u);
+        }
+        false
     }
     fn in_page(&self, e: &El) -> bool {
         let mut up = Some(e.clone());
