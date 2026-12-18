@@ -139,3 +139,5 @@ jobs:
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Valnivo Crew ${VER}" \
               --notes "Valnivo Crew ${VER} for macOS (universal) and Windows (x64). ${NOTE} The app is not signed with an Apple or Windows certificate: the first open can still show a system warning."
           fi
+      - name: Check that the app can download the update
+        run: if [ -f dist/latest.json ]; then node desktop/ci/check-latest.mjs dist; fi

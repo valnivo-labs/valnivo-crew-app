@@ -15,10 +15,13 @@ function arg(name) {
   return process.argv[i + 1];
 }
 
+/** The name a file has on the release page: GitHub puts a dot where ours has a space (or another character it does not keep). */
+export const assetName = (name) => name.replace(/[^A-Za-z0-9._-]+/g, ".");
+
 export function buildLatest(o) {
   const files = readdirSync(o.dir);
   const sigOf = (name) => readFileSync(join(o.dir, name + ".sig"), "utf8").trim();
-  const urlOf = (name) => "https://github.com/" + o.repo + "/releases/download/" + o.tag + "/" + encodeURIComponent(name);
+  const urlOf = (name) => "https://github.com/" + o.repo + "/releases/download/" + o.tag + "/" + assetName(name);
   const platforms = {};
   // A copied installer with no sibling .sig is a manual-download name, not an update artifact.
   const signed = (name) => files.includes(name + ".sig");
