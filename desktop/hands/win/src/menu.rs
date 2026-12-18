@@ -172,6 +172,9 @@ impl Drop for Guard {
         });
     }
 }
+/// Apps that come to the front as soon as one of their menus opens (by process): that is not done twice behind the person.
+static FRONT: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+const COMES: &str = "that app comes to the front when a menu of it opens, so its menus are not used in the background: use its buttons, its cells, or take_over";
 const STAYED: &str = "a menu stayed open in that app: tell the person to press Escape there";
 
 #[derive(Clone)]
@@ -333,10 +336,13 @@ impl Hands {
             return no("the person is using that window right now: wait");
         }
         let files = base(app) == "explorer";
+        for p in &way {
+            self.refused(p)?;
+        }
+        if files && !real::on(key) {
+            return no("File Explorer opens no menu in the background: use the file step (open, rename, move, copy, bin, folder), a button of the window, or take_over");
+        }
         if !way.is_empty() {
-            for p in &way {
-                self.refused(p)?;
-            }
             let (name, last) = (way.join(" > "), way.last().unwrap().clone());
             if self.file_dialog(Some(e), w).is_some() && !browsing(&last) {
                 return no("in a window that opens or saves a file only the name, the folder and the buttons are used: do this in a File Explorer window");
@@ -568,14 +574,33 @@ impl Hands {
     fn inner(&self, x: &Entry, g: &Guard) -> R<Vec<Entry>> {
         let How::Ui(e) = &x.how else { return no(HIDDEN) };
         self.in_time()?;
-        let had = g.menus();
+        let (pid, real) = (pid_of(g.w), real::on(g.w.0 as isize));
+        if !real && FRONT.lock().unwrap().contains(&pid) {
+            return no(COMES);
+        }
+        let (had, came) = (g.menus(), CAME.load(Ordering::SeqCst));
         g.up.borrow_mut().push(e.clone());
         *OPEN.lock().unwrap() = Some((g.w.0 as isize, g.known.clone()));
         expand(e)?;
-        Ok(wait(1300, || { let k: Vec<Entry> = below(&self.ui, e, false).into_iter().filter_map(ui_entry).collect(); if k.is_empty() { self.fresh(g, &had) } else { k } }))
+        let came = || !real && CAME.load(Ordering::SeqCst) != came;
+        let (mut l, end) = (vec![], Instant::now() + Duration::from_millis(1300));
+        while l.is_empty() && !came() && Instant::now() < end {
+            nap(60);
+            l = below(&self.ui, e, false).into_iter().filter_map(ui_entry).collect();
+            if l.is_empty() {
+                l = self.fresh(g, &had);
+            }
+        }
+        if !real {
+            nap(30); // some come to the front a moment later
+        }
+        if came() {
+            FRONT.lock().unwrap().push(pid);
+            return no(COMES);
+        }
+        Ok(l)
     }
     fn ui_way(&mut self, a: &Value, path: &[String], tops: &[Entry], g: &Guard, key: isize, w: HWND, app: &str) -> R<Value> {
-        let before = front();
         let lines = |l: &[Entry], way: &str| l.iter().map(|x| x.line(way)).collect::<Vec<_>>();
         if path.is_empty() {
             let (mut out, mut note) = (vec![], None);
@@ -588,11 +613,6 @@ impl Hands {
                 let name = t.line("");
                 if l.is_empty() { out.push(name) } else { out.extend(lines(&l, &format!("{} > ", name.trim_end_matches(" > ...")))) }
                 g.close();
-                if front() != before && !before.is_invalid() && !person(700) {
-                    give_back(before);
-                    note = Some("opening a menu brought that app to the front; the person has their window back. Do not read its menus again in the background");
-                    break;
-                }
             }
             return Ok(match note { Some(n) => json!({"list": out, "note": n}), None => json!({"list": out}) });
         }

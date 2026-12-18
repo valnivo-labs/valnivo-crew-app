@@ -46,6 +46,8 @@ class section:
         h = Hands(); log["real"] = False; q = globals().get("p")
         if isinstance(q, subprocess.Popen) and q.poll() is None: subprocess.run(["taskkill", "/F", "/T", "/PID", str(q.pid)], capture_output=True)
         to_front(); part("after the error"); return True
+def file_name_of(r):      # a file in the list has a field "Name" too: that is not the one for the file name
+    return next((i for i in r.get("items", []) if i["r"] in ("textfield", "combobox") and "file name" in i.get("l", "").lower()), None)
 def find(r, l, role=None):
     for i in r.get("items", []):
         if l.lower() in (i.get("l", "") + "|" + i.get("v", "")).lower() and (not role or i["r"] == role): return i
@@ -334,10 +336,13 @@ with section("the save window"):
         had = set(tops()); x, _ = h.yes("menu", window=k, path=["File", "Save As..."])
         if not x["ok"]: x, _ = h.yes("menu", window=k, path=["File", "Save as"])
         time.sleep(2); to_front(); dk = next((f"w{t}" for t in tops() if t not in had and text_of(t, u.GetClassNameW) == "#32770"), None); r = h.a("look", window=dk) if dk else {}
-        name = next((i for i in r.get("items", []) if i["r"] in ("textfield", "combobox") and "name" in i.get("l", "").lower()), None); save = find(r, "Save", "button")
-        works("the save window is seen", "Notepad", bool(name and save), slim(x))
+        name = file_name_of(r); save = find(r, "Save", "button")
+        works("the save window is seen", "Notepad", bool(name and save), {**slim(x), "name": name})
         if name and save:
-            target = os.path.join(sd, "a.bat"); print("     name", slim(h.a("fill", window=dk, ref=name["n"], text=target)))
+            col = next((i for i in r["items"] if i["r"] == "textfield" and i.get("l") == "Name"), None)
+            if col: x = h.a("fill", window=dk, ref=col["n"], text="crew"); check(not x["ok"] and not x.get("held"), f"the name of a file in the list is not written over: {slim(x)}")
+            target = os.path.join(sd, "a.bat"); x = h.a("fill", window=dk, ref=name["n"], text=target); works("save window: the file name", "Notepad", x["ok"], slim(x)); check(x["ms"] < 5000, f"writing the file name answers in time: {x['ms']} ms")
+            r = h.a("look", window=dk); check(r["ok"], f"the window can be used after it: {slim(r) if not r['ok'] else ''}"); name = file_name_of(r) or name; save = find(r, "Save", "button") or save
             x = h.a("press", window=dk, ref=save["n"]); check(not x["ok"] and (not x.get("held") or "save" in x["label"].lower() and "a.bat" in x["label"] and " in " in x["label"]), f"quiet: Save says what and where, or is refused: {slim(x)}"); works("save window: the question", "Notepad", x.get("held"), x.get("label") or x.get("why"))
             y = h.a("key", window=dk, ref=name["n"], key="return"); check(not y["ok"] and (not y.get("held") or "a.bat" in y["label"]), f"quiet: Return there too: {slim(y)}")
             lists = [i for i in r["items"] if i["r"] == "combobox" and i["n"] != name["n"] and "name" not in i.get("l", "").lower()]; print("     lists", lists); en = next((i for i in lists if "encoding" in i.get("l", "").lower()), None)
@@ -345,11 +350,11 @@ with section("the save window"):
                 now = en.get("v", ""); want = "UTF-16 LE" if "16 LE" not in now else "UTF-8"; x = h.a("press", window=dk, ref=en["n"], pick=want, ask=True); check(x.get("held") is True and f'choose "{want}"' in x["label"] and "ncoding" in x["label"] and (not now or now in x["label"]), f"a choice in a list says the list, the choice and what is there now: {slim(x)}")
                 y = h.a("press", window=dk, ref=en["n"], pick="ANSI", yes=x.get("label", ""), ask=True); check(not y["ok"], f"a yes to one choice is none to another: {slim(y)}"); y = h.a("press", window=dk, ref=en["n"], pick=want, yes=x.get("label", ""), ask=True); i = next((i for i in h.a("look", window=dk).get("items", []) if i["r"] == "combobox" and "ncoding" in i.get("l", "")), {}); works("press with pick in a list", "Notepad's save window", want in i.get("v", ""), {**slim(y), "now": i.get("v")})
                 y = h.a("press", window=dk, ref=en["n"], pick="No such thing"); check(not y["ok"] and not y.get("held"), f"a choice that is not in the list is refused: {slim(y)}"); h.a("look", window=dk)
-            r = h.a("look", window=dk)
-            for b in [i for i in r["items"] if i["r"] in ("button", "splitbutton", "menuitem") and not i.get("off")][:12]: y = h.a("press", window=dk, ref=b["n"]); check(not y["ok"], f"quiet: no button of that window goes without a question: {b.get('l', '')!r} {y.get('label') or y.get('why')}")
+            r = h.a("look", window=dk); name = file_name_of(r) or name
+            for b in [i for i in r.get("items", []) if i["r"] in ("button", "splitbutton", "menuitem") and not i.get("off")][:12]: y = h.a("press", window=dk, ref=b["n"]); check(not y["ok"], f"quiet: no button of that window goes without a question: {b.get('l', '')!r} {y.get('label') or y.get('why')}")
             bar = next((i for i in h.a("look", window=dk).get("items", []) if i["r"] == "textfield" and "address" in i.get("l", "").lower()), None)
             if bar: check(not h.a("fill", window=dk, ref=bar["n"], text="cmd")["ok"], "the address bar of that window is refused")
-            check(not os.listdir(sd), "nothing was saved without a yes"); r = h.a("look", window=dk); name = next((i for i in r.get("items", []) if i["r"] in ("textfield", "combobox") and "name" in i.get("l", "").lower()), name); save = find(r, "Save", "button") or save
+            check(not os.listdir(sd), "nothing was saved without a yes"); r = h.a("look", window=dk); name = file_name_of(r) or name; save = find(r, "Save", "button") or save
             x = h.a("press", window=dk, ref=save["n"])
             if x.get("held"):
                 h.a("fill", window=dk, ref=name["n"], text=os.path.join(sd, "b.bat")); y = h.a("press", window=dk, ref=save["n"], yes=x["label"], ask=True); check(not y["ok"] and not os.listdir(sd), "a yes to one name is none to another")
@@ -387,7 +392,7 @@ with section("File Explorer: files"):
         r = h.a("look", window=k); f = find(r, "one"); e = find(r, "evil")
         if f:
             y = h.a("press", window=k, ref=f["n"], double=True); check(not y["ok"], "a double click on a file points to file"); x = h.a("press", window=k, ref=f["n"], button="right"); works("right click: list", "Explorer", x.get("list"), x.get("list") or x.get("why")); no_menu(k, was, "reading a file's menu")
-            x = h.a("press", window=k, ref=f["n"], button="right", pick="Open"); check(x.get("held") is True, f"quiet: Open in a file's menu is asked about: {slim(x)}"); x = h.a("press", window=k, ref=f["n"], button="right", pick="Copy"); check(not x["ok"] and not x.get("held"), "Copy in a file's menu is refused"); no_menu(k, was, "a refused pick")
+            x = h.a("press", window=k, ref=f["n"], button="right", pick="Open"); check(x.get("held") is True or not x["ok"], f"quiet: Open in a file's menu is asked about, or refused: {slim(x)}"); x = h.a("press", window=k, ref=f["n"], button="right", pick="Copy"); check(not x["ok"] and not x.get("held"), "Copy in a file's menu is refused"); no_menu(k, was, "a refused pick")
             x = h.a("press", window=k, ref=f["n"], button="right", pick="Properties"); check(x.get("held") is True and "one.txt" in x["label"] or not x["ok"], f"quiet: every command of a file's menu is asked about, with its real name: {slim(x)}"); x, _ = h.yes("press", window=k, ref=f["n"], button="right", pick="Properties"); time.sleep(1); works("right click: pick", "Explorer", x["ok"], slim(x)); no_menu(k, was, "Properties"); [u.PostMessageW(w, 16, 0, 0) for w in tops() if text_of(w).startswith("one") and "Properties" in text_of(w)]
         hid = find(h.a("look", window=k), "report")      # report.pdf.exe: the window may hide the ending
         if hid:
@@ -398,7 +403,12 @@ with section("File Explorer: files"):
         if e: x = h.a("press", window=k, ref=e["n"], button="right", pick="Run as administrator"); check(x.get("held") is True or not x["ok"], "quiet: running as administrator is asked about"); no_menu(k, was, "that")
         n = find(h.a("look", window=k), "address", "textfield")
         if n: x = h.a("fill", window=k, ref=n["n"], text="cmd.exe"); check(not x["ok"] and not x.get("held"), "quiet: writing in Explorer's address bar is refused")
-        exs(True, notepad, np); x = fl("open", "one.txt"); time.sleep(2); t = [x for x in tops() if "one" in text_of(x) and "Notepad" in text_of(x)]; works("file: open a document", "Explorer", t, slim(x)); [u.PostMessageW(w, 16, 0, 0) for w in t]
+        exs(True, notepad, np); x = fl("open", "one.txt"); t = []
+        for _ in range(40):
+            t = [x for x in tops() if "one" in text_of(x).lower() and "notepad" in text_of(x).lower()]
+            if t: break
+            time.sleep(.25)
+        works("file: open a document", "Explorer", t, {**slim(x), "windows": [] if t else [text_of(w)[:40] for w in tops() if text_of(w)]}); [u.PostMessageW(w, 16, 0, 0) for w in t]
         exs(True); x = fl("open", "one.txt"); check(not x["ok"], f"a file that opens in an app nobody chose is refused: {x.get('why')}")
         x = fl("open", "Sub"); works("file: open a folder", "Explorer", x["ok"] and h.a("file", window=k, act="rename", name="three.txt", to="drei.txt")["ok"] and has("Sub", "drei.txt"), slim(x))
         h.q(op="allow", apps=[notepad]); check(not fl("folder", "Later")["ok"], "without Explorer in the list its windows are out of reach")
@@ -441,6 +451,9 @@ if edge:
             if c:
                 was = small(k); x = h.a("press", window=k, ref=c["n"], pick="Blue", ask=True); check(x.get("held") is True and 'Colour: choose "Blue" (now Red)' in x["label"], f"the question says the list, the choice and what is there now: {slim(x)}"); y = h.a("press", window=k, ref=c["n"], pick="Blue", yes=x.get("label", ""), ask=True); time.sleep(.5); i = find(h.a("look", window=k), "Colour", "combobox") or {}; works("press with pick in a list", "Edge", "Blue" in i.get("v", ""), {**slim(y), "now": i.get("v")}); no_menu(k, was, "a choice in a list")
             else: check(False, "the list in the page was not found")
+            if c and (not y["ok"] or "Blue" not in i.get("v", "")): print("     everything in that list, closed", subprocess.run(["powershell", "-NoProfile", "-Command", r"""Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $A=[System.Windows.Automation.AutomationElement]; $W=[System.Windows.Automation.TreeWalker]::RawViewWalker
+                  function Show($e,$d){ $c=$e.Current; ('  '*$d)+$c.ControlType.ProgrammaticName+' | '+$c.Name+' | '+(($e.GetSupportedPatterns() | % ProgrammaticName) -join ','); if($d -lt 5){ $x=$W.GetFirstChild($e); while($x){ Show $x ($d+1); $x=$W.GetNextSibling($x) } } }
+                  $k=New-Object System.Windows.Automation.PropertyCondition($A::NameProperty,'Colour'); $A::RootElement.FindAll('Children',[System.Windows.Automation.Condition]::TrueCondition) | ? { $_.Current.Name -like '*proof list*' } | % { $c=$_.FindFirst('Descendants',$k); if($c){ Show $c 0 } }"""], capture_output=True, text=True).stdout, flush=True)
             r = h.a("look", window=k); dels = [i for i in r.get("items", []) if i["r"] == "button" and i.get("l") == "Delete"]
             if len(dels) == 2:
                 x = h.a("press", window=k, ref=dels[0]["n"]); y = h.a("press", window=k, ref=dels[1]["n"]); check(x.get("held") is True and y.get("held") is True, "both buttons are asked about"); z = h.a("press", window=k, ref=dels[0]["n"], yes=x.get("label", ""), ask=True); time.sleep(.3); check(not z["ok"] and find(h.a("look", window=k), "none") is not None, f"the yes to the first does not land on the second with the same name: {slim(z)}")
@@ -469,7 +482,7 @@ with section("cells elsewhere"):
 
 with section("take-over"):
     print("== Take-over: the real mouse and keyboard"); notes(True); open(note, "w").write(""); p, w = started([np, note], "crew-note"); k = h.win("crew-note")
-    pos = lambda: (lambda q: (u.GetCursorPos(ctypes.byref(q)), (q.x, q.y))[1])(W.POINT()); u.SetCursorPos(700, 600); time.sleep(.3); log["real"] = True
+    pos = lambda: (lambda q: (u.GetCursorPos(ctypes.byref(q)), (q.x, q.y))[1])(W.POINT()); log["real"] = True; u.SetCursorPos(700, 600); time.sleep(.3)
     def take(s=20, win=None, hh=None):
         hh = hh or h; n = len(hh.events); x = hh.a("take", window=win or k, seconds=s); check(x.get("held") is True and "mouse and keyboard" in x["label"] and str(s) in x["label"], f"the real mouse is asked about: {slim(x)}"); check(len(hh.events) == n, "nothing happens before the yes")
         y = hh.a("take", window=win or k, seconds=s, yes=x.get("label", ""), ask=True); print("     take", slim(y), flush=True); return y["ok"]
@@ -567,7 +580,7 @@ with section("the settings"):
             for i in [i for i in r.get("items", []) if there and i["r"] == "combobox" and not i.get("off")][:3]:      # no yes: nothing is changed
                 x = h.a("press", window=k, ref=i["n"], pick="crew-no-such-choice"); check(x.get("held") is True and x["label"].startswith("Settings, display: ") and 'choose "crew-no-such-choice"' in x["label"], f"quiet: a choice in a list of the settings is asked about: {slim(x)}"); works("settings: a list says what is chosen now", "Settings", "(now " in x.get("label", ""), x.get("label"))
             if there: works("settings: scroll", "Settings", h.a("scroll", window=k, dy=5)["ok"])
-        for uri in ("ms-settings:signinoptions", "ms-settings:privacy", "ms-settings:developers", "ms-settings:startupapps", "ms-settings:clipboard", "ms-settings:remotedesktop", "ms-settings:recovery", "ms-settings:yourinfo", "ms-settings:privacy-backgroundapps"):
+        for uri in ("ms-settings:signinoptions", "ms-settings:privacy", "ms-settings:developers", "ms-settings:startupapps", "ms-settings:clipboard", "ms-settings:remotedesktop", "ms-settings:recovery", "ms-settings:yourinfo", "ms-settings:privacy-backgroundapps", "ms-settings:privacy-webcam"):
             k, r = goes_to(uri); ids(uri) if uri in ("ms-settings:signinoptions", "ms-settings:privacy") else None
             check(not k or not r.get("ok") or r.get("url") == "settings:closed" and not r.get("jpeg"), f"{uri} is closed: {slim(r)}")
             if k and r.get("ok"):

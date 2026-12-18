@@ -11,7 +11,7 @@ static ON: AtomicBool = AtomicBool::new(false); // events may be sent now
 static PERSON: AtomicBool = AtomicBool::new(false); // the person ended it
 static WIN: AtomicIsize = AtomicIsize::new(0);
 static UNTIL: AtomicU64 = AtomicU64::new(0);
-static SENT: AtomicU64 = AtomicU64::new(0);
+static MOVING: AtomicBool = AtomicBool::new(false); // this program is moving the mouse at this moment
 static ENDED: AtomicU64 = AtomicU64::new(0);
 static SPOT: AtomicI64 = AtomicI64::new(0); // where this program put the mouse last
 static ROUND: AtomicU32 = AtomicU32::new(0);
@@ -42,6 +42,10 @@ pub fn on(w: isize) -> bool {
 pub fn busy() -> bool {
     ON.load(SeqCst) || WAS.lock().unwrap().is_some() || ms().saturating_sub(ENDED.load(SeqCst)) < 150
 }
+/// The mouse is not where this program left it, however it got there. Looked at twice: the first time a move of its own may just have ended.
+fn strayed() -> bool {
+    (0..2).all(|_| !MOVING.load(SeqCst) && pack(cursor()) != SPOT.load(SeqCst))
+}
 fn theirs() {
     if ON.swap(false, SeqCst) {
         PERSON.store(true, SeqCst);
@@ -70,15 +74,14 @@ fn listen(round: u32) -> R<()> {
         let (m, k) = (SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_event), me, 0), SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_event), me, 0));
         let ok = m.is_ok() && k.is_ok() && SetTimer(None, 0, 15, None) != 0;
         let _ = tx.send(ok);
-        let (mut msg, mut n, mut away) = (MSG::default(), 0u32, 0);
+        let (mut msg, mut n) = (MSG::default(), 0u32);
         while ok && ON.load(SeqCst) && ROUND.load(SeqCst) == round && GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             n += 1;
             if ms() >= UNTIL.load(SeqCst) || n % 8 == 0 && !desktop_free() {
                 break;
             }
-            // a mouse that moved without passing here (over a window of an administrator's app) is the person's too
-            away = if ms().saturating_sub(SENT.load(SeqCst)) > 120 && pack(cursor()) != SPOT.load(SeqCst) { away + 1 } else { 0 };
-            if away >= 3 {
+            // a mouse that moved without passing here (over a window of an administrator's app, or put there by a program) ends it too, also while keys are typed
+            if strayed() {
                 theirs();
             }
         }
@@ -219,7 +222,6 @@ pub fn nudge() {
     raw(&[key(0xE8, 0, KEYBD_EVENT_FLAGS(0)), key(0xE8, 0, KEYEVENTF_KEYUP)]);
 }
 fn raw(l: &[INPUT]) -> bool {
-    SENT.store(ms(), SeqCst);
     unsafe { SendInput(l, size_of::<INPUT>() as i32) as usize == l.len() }
 }
 fn key(vk: u16, scan: u16, f: KEYBD_EVENT_FLAGS) -> INPUT {
@@ -236,6 +238,10 @@ fn button(right: bool, down: bool) -> INPUT {
 fn send(w: HWND, at: Option<POINT>, l: &[INPUT], holds: Option<bool>) -> R<()> {
     let mut held = HELD.lock().unwrap();
     if !on(w.0 as isize) {
+        return no(GONE);
+    }
+    if strayed() {
+        theirs();
         return no(GONE);
     }
     if !desktop_free() || !inside(front(), w) {
@@ -256,6 +262,18 @@ fn send(w: HWND, at: Option<POINT>, l: &[INPUT], holds: Option<bool>) -> R<()> {
 }
 fn go_to(w: HWND, p: POINT) -> R<()> {
     let at = |v: i32, from, len| unsafe { let (from, len) = (GetSystemMetrics(from), GetSystemMetrics(len).max(2)); (((v - from) as i64 * 65535 + (len as i64 - 1) / 2) / (len as i64 - 1)) as i32 };
+    if strayed() {
+        theirs();
+        return no(GONE);
+    }
+    struct Moving;
+    impl Drop for Moving {
+        fn drop(&mut self) {
+            MOVING.store(false, SeqCst);
+        }
+    }
+    MOVING.store(true, SeqCst);
+    let _moving = Moving; // until the new place is written down
     send(w, Some(p), &[mouse(at(p.x, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN), at(p.y, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN), 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)], None)?;
     nap(12);
     let c = cursor();

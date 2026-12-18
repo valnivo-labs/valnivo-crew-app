@@ -100,26 +100,26 @@ pub fn step_of(a: &serde_json::Value) -> serde_json::Value {
     s
 }
 pub const SETTINGS_CLOSED: &str = "settings:closed";
-/// The page the Settings app shows. `chosen`: the ids of the chosen lines of its list; `there`: the ids of everything beside that list.
+/// The page the Settings app shows, decided by what is on it. `chosen`: the ids of the chosen lines of its list, where they have one; `there`: the ids of everything beside that list.
+/// Open only when something of a known page is there, and nothing of another one.
 pub fn settings_page(chosen: &[String], there: &[String]) -> String {
     let closed = SETTINGS_CLOSED.to_string();
-    let [one] = chosen else { return closed };
     let way = |id: &str| id.to_lowercase().starts_with("settingspage") || id.to_lowercase().starts_with("settingsgroup");
     let (mut page, mut ways) = (None, 0);
     for id in there {
         match settings_place(id) {
             p if way(id) => ways += matches!(p, Place::Page(_) | Place::Group(_)) as u32, // a line that leads to a page: judged when it is pressed
-            Place::Page(n) => page = page.or(Some(n)),
-            _ if id.to_lowercase().starts_with("systemsettings_") => return closed, // something of a page that is closed or not known
+            Place::Page(n) if page.is_none_or(|p| p == n) => page = Some(n),
+            _ if id.to_lowercase().starts_with("systemsettings_") => return closed, // of a page that is closed, not known, or not this one
             _ => {}
         }
     }
-    match settings_place(one) {
-        // the list alone is not enough: the page beside it may be another one, or not be there yet
-        Place::Page(_) => page.map_or(closed, |p| format!("settings:{p}")),
-        Place::Group(n) => match page { Some(p) => format!("settings:{p}"), None if ways >= 3 => format!("settings:{n}"), None => closed },
-        _ => closed,
-    }
+    let group = match chosen {
+        [] => None,
+        [one] => match settings_place(one) { Place::Page(_) => None, Place::Group(n) => Some(n), _ => return closed },
+        _ => return closed,
+    };
+    page.or(group.filter(|_| ways >= 3)).map_or(closed, |p| format!("settings:{p}"))
 }
 /// Files and addresses that change the computer when they are opened: only the person does that.
 pub fn changes_computer(name: &str) -> bool {
@@ -471,6 +471,38 @@ pub fn own_profile(command_line: &str) -> bool {
     let l = command_line.to_lowercase();
     ["--user-data-dir", "--profile-directory", "--app", "--headless", "--incognito", "--inprivate", "--guest", "--remote-debugging", "-profile", "-private", "-no-remote", "-p "].iter().any(|x| l.contains(x))
 }
+/// The switches that say which profile a browser was started with: the only ones that are ever passed on. None = started in a way where an address given to its program would go elsewhere.
+pub fn profile_of(command_line: &str) -> Option<Vec<String>> {
+    if command_line.contains("\\\"") {
+        return None; // quotes inside quotes: not guessed at
+    }
+    let (mut l, mut one, mut quoted) = (vec![], String::new(), false);
+    for c in command_line.chars().chain([' ']) {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => if !one.is_empty() { l.push(std::mem::take(&mut one)) },
+            c => one.push(c),
+        }
+    }
+    let folder = |p: &str| p.as_bytes().get(1..3) == Some(b":\\") && !p.ends_with('\\');
+    let (mut keep, mut rest, mut i) = (vec![], vec![], 1);
+    while i < l.len() {
+        let (a, low) = (l[i].clone(), l[i].to_lowercase());
+        if let Some(p) = low.strip_prefix("--user-data-dir=") {
+            folder(p).then(|| keep.push(a))?;
+        } else if let Some(p) = low.strip_prefix("--profile-directory=") {
+            (!p.is_empty() && !p.contains(['\\', '/'])).then(|| keep.push(a))?;
+        } else if low == "-profile" || low == "--profile" {
+            i += 1;
+            let p = l.get(i).filter(|p| folder(p))?;
+            keep.extend(["-profile".to_string(), p.clone()]);
+        } else {
+            rest.push(a);
+        }
+        i += 1;
+    }
+    (!quoted && !own_profile(&format!("{} ", rest.join(" ")))).then_some(keep)
+}
 /// A text as Crew shows it: characters nobody can see become spaces, several spaces one. The words of a yes are compared letter by letter.
 pub fn clean(s: &str) -> String {
     static RE: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
@@ -566,6 +598,11 @@ mod tests {
         assert_eq!(web_address("http://127.0.0.1:8791/mail.html").as_deref(), Some("http://127.0.0.1:8791/mail.html"));
         for u in ["javascript:alert(1)", "file:///c:/x", "https://a@b.c/", r"https:\\a.b", r"https://a.b\c.d/", "https://a b/", "--x http://a", "https://", "https://%61.b", "https://a.b/ --flag", "ftp://a.b", "https://ｖalnivo.eu/"] { assert!(web_address(u).is_none(), "{u}"); }
         assert!(same_address("https://www.a.b/", "a.b") && !same_address("a.b/c", "a.b") && !same_address("", "https://"));
+        let v = |l: &[&str]| Some(l.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(profile_of(r#""C:\Program Files\Google\chrome.exe" --no-first-run http://a.example/"#), v(&[]));
+        assert_eq!(profile_of(r#""C:\a b\chrome.exe" "--user-data-dir=C:\My Data" --profile-directory="Profile 1" --window-size=7,5"#), v(&[r"--user-data-dir=C:\My Data", "--profile-directory=Profile 1"]));
+        assert_eq!(profile_of(r#"firefox.exe -profile "D:\ff x" -width 700"#), v(&["-profile", r"D:\ff x"]));
+        for c in [r#"a.exe -no-remote -profile C:\x"#, "a.exe --incognito", "a.exe --app=http://x", r#"a.exe --user-data-dir=x"#, r#"a.exe --user-data-dir="C:\x\""#, r#"a.exe --user-data-dir=C:\x --remote-debugging-port=1"#, "a.exe -P", "a.exe --profile-directory=..\\x", "a.exe -profile"] { assert_eq!(profile_of(c), None, "{c}"); }
         assert!(own_profile(r#""chrome.exe" --user-data-dir=C:\x"#) && !own_profile(r#""C:\Program Files\Google\chrome.exe" --no-first-run"#));
     }
     #[test]
@@ -597,9 +634,10 @@ mod tests {
         for id in ["SettingsPageStartNew", "SystemSettings_Displays_X", "SystemSettings_", "", "Display", "SettingsPageNew", "SettingsPageNetworkProxy", "SystemSettings_Something", "SettingsPageAppsFeatures"] { assert_eq!(settings_place(id), Place::Unknown, "{id}"); }
         let page = |c: &[&str], t: &[&str]| settings_page(&c.iter().map(|x| x.to_string()).collect::<Vec<_>>(), &t.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert_eq!(page(&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "Other"]), "settings:display");
+        assert_eq!(page(&[], &["PermanentNavigationView", "SystemSettings_Display_ColorProfileSetting_EntityItem", "EntityItemButton", "SystemSettings_Display_Scaling_ItemSizeOverride_ComboBox", "SystemSettings_Display_Resolution_ComboBox", "SystemSettings_Display_AdvancedDisplaySettings_ButtonEntityItem", "SettingsPageGpuPreferenceView2_ButtonEntityItem", "BonusBarEntityGiveFeedbackGroup"]), "settings:display");
         assert_eq!(page(&["SettingsPageDisplay"], &["SystemSettings_Input_Mouse_Speed"]), "settings:mouse");
         assert_eq!(page(&["SettingsPageGroupSystem"], &["SettingsPageDisplay", "SettingsPageSound", "SettingsPageStorageSense", "SettingsPageRecovery"]), "settings:system");
-        for (c, t) in [(&[][..], &["SystemSettings_Display_X"][..]), (&["SettingsPageDisplay", "SettingsPageSound"], &[]), (&["SettingsPageGroupAccounts"], &["SystemSettings_Display_X"]), (&["SettingsPageGroupSystem"], &[]), (&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "SystemSettings_Developer_Mode"]),
+        for (c, t) in [(&[][..], &["SystemSettings_Users_SignInOptionsForDeviceList_ListView", "SystemSettings_Users_EnrollmentPassword_EntityItem"][..]), (&[], &["settingPagesList"]), (&[], &["SystemSettings_PCSystem_RenamePC_HyperlinkButton", "settingPagesList"]), (&[], &["SystemSettings_Display_X", "SystemSettings_Input_Mouse_Speed"]), (&[], &["SystemSettings_Display_X", "SystemSettings_Users_X"]), (&[], &["SettingsPageDisplay", "SettingsPageSound", "SettingsPageStorageSense"]), (&[], &["SettingsPageGpuPreferenceView2_ButtonEntityItem"]), (&["SettingsPageDisplay", "SettingsPageSound"], &[]), (&["SettingsPageGroupAccounts"], &["SystemSettings_Display_X"]), (&["SettingsPageGroupSystem"], &[]), (&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "SystemSettings_Developer_Mode"]),
             (&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "SystemSettings_NotKnown"]), (&["SettingsPageHome"], &["SystemSettings_Display_X"]), (&["SettingsPageGroupSystem"], &["SettingsPageAbout"]), (&["SettingsPageDisplay"], &[]), (&["SettingsPageDisplay"], &["Other", "SettingsPageSound"])] { assert_eq!(page(c, t), SETTINGS_CLOSED, "{c:?} {t:?}"); }
         for n in ["a.ps1xml", "x.MSC", "x.cpl", "x.reg", "ms-settings:privacy", "x.settingcontent-ms"] { assert!(changes_computer(n), "{n}"); }
         assert!(!changes_computer("a.txt") && !changes_computer(r"C:\Windows\notepad.exe") && !changes_computer(app));

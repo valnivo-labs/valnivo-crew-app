@@ -106,16 +106,55 @@ fn give_back(w: HWND) {
             if joined {
                 let _ = AttachThreadInput(me, now, false);
             }
-            nap(20);
-            if front() == w || !IsWindow(Some(w)).as_bool() {
+            let there = || (0..8).any(|_| front() == w || { nap(2); false });
+            if there() || !IsWindow(Some(w)).as_bool() {
                 return;
             }
             SwitchToThisWindow(w, true);
-            nap(30);
-            if front() == w {
+            if there() {
                 return;
             }
         }
+    }
+}
+/// How often an app came to the front by itself during a step.
+static CAME: AtomicU64 = AtomicU64::new(0);
+/// While a step runs in the background, and a moment longer: when that app takes the front, the person has theirs back at once.
+struct Watch {
+    over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    came: u64,
+}
+impl Watch {
+    fn new(w: HWND, before: HWND, began: u64) -> Watch {
+        let (over, pid, mut back) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), pid_of(w), before.0 as usize);
+        let (me, done) = (Watch { over: over.clone(), came: CAME.load(Ordering::SeqCst) }, over);
+        std::thread::spawn(move || {
+            let mut end = None::<Instant>;
+            while back != 0 && !real::busy() && end.is_none_or(|e| Instant::now() < e) {
+                let f = front();
+                if !f.is_invalid() && f.0 as usize != back {
+                    if pid_of(f) != pid || person(ms() - began + 500) {
+                        back = f.0 as usize; // the person's own change
+                    } else {
+                        CAME.fetch_add(1, Ordering::SeqCst);
+                        give_back(HWND(back as *mut _));
+                    }
+                }
+                if end.is_none() && done.load(Ordering::SeqCst) {
+                    end = Some(Instant::now() + Duration::from_millis(400));
+                }
+                nap(3);
+            }
+        });
+        me
+    }
+    fn came(&self) -> bool {
+        CAME.load(Ordering::SeqCst) != self.came
+    }
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::SeqCst);
     }
 }
 /// Is this window in front the app that was just opened? A new command window belongs to conhost at first.
@@ -142,7 +181,7 @@ fn guard_front(of_it: impl Fn(HWND) -> bool + Send + 'static, back: HWND, second
                     back = f;
                 }
             }
-            nap(15);
+            nap(4);
         }
     });
 }
@@ -650,7 +689,14 @@ impl Hands {
             stage("reading the window");
             self.in_time()?;
             let root = self.ui.ElementFromHandle(w).map_err(|_| "that window cannot be read".to_string())?;
-            let l = root.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache).map_err(|_| SLOW.to_string())?;
+            // a window that is just building itself anew refuses at once: a moment later it answers
+            let (began, mut l) = (Instant::now(), root.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache));
+            while l.is_err() && began.elapsed() < Duration::from_millis(1800) {
+                nap(150);
+                self.in_time()?;
+                l = self.ui.ElementFromHandle(w).and_then(|r| r.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache));
+            }
+            let l = l.map_err(|_| if began.elapsed() > Duration::from_secs(5) { SLOW } else { "that window is changing and cannot be read right now: nothing was done. Try again in a moment" }.to_string())?;
             self.in_time()?;
             Ok((0..l.Length().unwrap_or(0).min(8000)).filter_map(|i| l.GetElement(i).ok()).collect())
         }
@@ -703,7 +749,9 @@ impl Hands {
             let (id, kind) = unsafe { (e.CachedAutomationId().map(|b| b.to_string()).unwrap_or_default(), e.CachedControlType().unwrap_or_default()) };
             if [UIA_ListItemControlTypeId, UIA_TreeItemControlTypeId, UIA_TabItemControlTypeId].contains(&kind) && (matches!(settings_place(&id), Place::Page(_) | Place::Group(_) | Place::Closed) || self.in_list_of_pages(e)) {
                 if unsafe { e.GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId) }.ok().and_then(|x| bool::try_from(&x).ok()) == Some(true) {
-                    chosen.push(id);
+                    if !id.is_empty() {
+                        chosen.push(id); // newer versions give the lines of the list no id: then the content alone decides
+                    }
                     continue;
                 }
                 if self.in_list_of_pages(e) {
@@ -729,6 +777,18 @@ impl Hands {
         let line = [UIA_ListItemControlTypeId, UIA_TreeItemControlTypeId, UIA_TabItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ButtonControlTypeId].contains(&kind) && !toggles;
         if !line {
             return None;
+        }
+        // a line of the page that leads to another page: the id is on the line around the button
+        if low == "entityitembutton" {
+            let mut up = self.parent(e);
+            for _ in 0..3 {
+                let Some(u) = up else { break };
+                let id = unsafe { u.CurrentAutomationId() }.map(|b| b.to_string()).unwrap_or_default();
+                if id.to_lowercase().starts_with("settingspage") {
+                    return Some(matches!(settings_place(id.trim_end_matches("_ButtonEntityItem")), Place::Page(_) | Place::Group(_)));
+                }
+                up = self.parent(&u);
+            }
         }
         if low.starts_with("settingspage") || low.starts_with("settingsgroup") {
             return Some(matches!(settings_place(&id), Place::Page(_) | Place::Group(_)));
@@ -1655,27 +1715,6 @@ impl Hands {
                     let _ = unsafe { v.SetValue(&was) };
                     return no(SLOW);
                 }
-                // second: that window alone is told it is the active one, so that its address bar takes the cursor, and then Return
-                if front() == before && before != w {
-                    unsafe {
-                        SendMessageTimeoutW(w, WM_ACTIVATE, WPARAM(WA_ACTIVE as usize), LPARAM(0), SMTO_ABORTIFHUNG, 700, None);
-                        let _ = bar.SetFocus();
-                        nap(150);
-                        if front() != before && !before.is_invalid() {
-                            give_back(before);
-                        }
-                        // Return goes out only when the address bar surely has the cursor, with this address in it
-                        let sure = self.now_value(bar) == url && bar.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) && front() != w;
-                        let sent = sure && self.key_to(self.handle(bar, w), VK_RETURN.0).is_ok();
-                        let there = sent && arrived(2500);
-                        if front() != w {
-                            SendMessageTimeoutW(w, WM_ACTIVATE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 700, None);
-                        }
-                        if there {
-                            return Ok(json!({"by": "keys"}));
-                        }
-                    }
-                }
             }
             let _ = unsafe { v.SetValue(&was) };
         }
@@ -1685,16 +1724,15 @@ impl Hands {
         }
         // last: the browser's own program is given the address; it opens it in the window of its own that was used last
         let exe = image_of(pid_of(w)).filter(|e| browser(e)).ok_or("that browser does not take an address in the background: take_over can do it")?;
-        if command_line(pid_of(w)).is_none_or(|c| own_profile(&c)) {
-            return no("that browser window does not take an address in the background: press a link in it, or use take_over");
-        }
+        // a window with a profile of its own: the program is told the same profile, and nothing else of how it was started
+        let profile = command_line(pid_of(w)).and_then(|c| profile_of(&c)).ok_or("that browser window was started in a special way (private, as an app, or cut off from others) and does not take an address in the background: press a link in it, or use take_over")?;
         if top_windows().into_iter().find(|x| pid_of(*x) == pid_of(w)) != Some(w) {
             return no("another window of that browser was used last, and the address would open there: use that window, or take_over");
         }
         let it = w.0 as isize;
         guard_front(move |f| f.0 as isize == it || image_of(pid_of(f)).is_some_and(|e| browser(&e)), before, 8);
         unsafe {
-            let (f, mut line) = (wide(&exe), wide(&format!("\"{exe}\" \"{url}\"")));
+            let (f, mut line) = (wide(&exe), wide(&format!("\"{exe}\" {}\"{url}\"", profile.iter().map(|p| format!("\"{p}\" ")).collect::<String>())));
             let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: SW_SHOWNOACTIVATE.0 as u16, ..Default::default() };
             let mut pi = PROCESS_INFORMATION::default();
             CreateProcessW(PCWSTR(f.as_ptr()), Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_DEFAULT_ERROR_MODE, None, PCWSTR::null(), &si, &mut pi).map_err(|_| "that browser did not take the address".to_string())?;
@@ -1814,6 +1852,7 @@ impl Hands {
         }
         let by_real = real::on(key);
         let (before, began) = (front(), ms());
+        let watch = (!by_real && kind != "restore").then(|| Watch::new(w, before, began)); // restore looks after the front itself
         let r = self.step(a, kind, key, w, &app, &url);
         if once {
             real::end();
@@ -1826,8 +1865,11 @@ impl Hands {
         // a window that came forward by itself: the person gets theirs back, and the agent is told
         let now = front();
         self.in_time()?;
-        if now != before && !before.is_invalid() && !now.is_invalid() && !person(ms() - began + 500) {
+        let late = now != before && !before.is_invalid() && !now.is_invalid() && !person(ms() - began + 500);
+        if late {
             give_back(before);
+        }
+        if late || watch.is_some_and(|x| x.came()) {
             r["note"] = json!("that step brought an app to the front; the person has their window back. Do not repeat it in the background: ask them");
             r["front"] = json!(true);
         }
@@ -2048,6 +2090,9 @@ impl Hands {
                 if off(&e) {
                     return no("that field is switched off");
                 }
+                if self.in_files(&e, w) {
+                    return no("that is a column of a file in the list, not the field for the file name: writing there would rename the file. Use the file step for that");
+                }
                 let old = self.now_value(&e);
                 let want = if kind == "fill" { text.clone() } else { format!("{}{text}", old.trim_end_matches(['\r', '\n'])) };
                 if (web || !url.is_empty()) && !self.in_page(&e) && (bad_address(&want) || bad_address(&text)) {
@@ -2087,18 +2132,18 @@ impl Hands {
                 }
                 // the name in an open or save window: straight to its text control, by messages that end by themselves
                 if self.file_dialog(Some(&e), w).is_some() {
-                    if let Some(t) = [h].into_iter().chain(children(h)).filter(|_| h != w).find(|x| class_of(*x) == "Edit") {
-                        stage("writing in a file window");
-                        self.in_time()?;
-                        let before = control_text(t);
-                        let want = if kind == "fill" { text.clone() } else { format!("{before}{text}") };
-                        self.put(t, &text, kind == "fill");
-                        let end = Instant::now() + Duration::from_millis(900);
-                        while control_text(t) != want && Instant::now() < end {
-                            nap(60);
-                        }
-                        return if control_text(t) == want { Ok(json!({})) } else { no("that field did not take the text: look again") };
+                    // nothing else is tried there: writing in another way can wait for ever
+                    let Some(t) = [h].into_iter().chain(children(h)).filter(|_| h != w).find(|x| class_of(*x) == "Edit") else { return no("that field takes no text in the background: write the whole path in the field for the file name") };
+                    stage("writing in a file window");
+                    self.in_time()?;
+                    let before = control_text(t);
+                    let want = if kind == "fill" { text.clone() } else { format!("{before}{text}") };
+                    self.put(t, &text, kind == "fill");
+                    let end = Instant::now() + Duration::from_millis(900);
+                    while control_text(t) != want && Instant::now() < end {
+                        nap(60);
                     }
+                    return if control_text(t) == want { Ok(json!({})) } else { no("that field did not take the text: look again") };
                 }
                 stage("writing");
                 let set = unsafe { e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok().filter(|p| unsafe { p.CurrentIsReadOnly() }.is_ok_and(|b| !b.as_bool()));
@@ -2211,6 +2256,18 @@ impl Hands {
                 .map(|l| (0..l.Length().unwrap_or(0).min(500)).filter_map(|i| l.GetElement(i).ok()).collect()).unwrap_or_default()
         }
     }
+    /// The entries of a closed list in a page: a browser shows them only to those who ask for everything.
+    fn entries_raw(&self, c: &El) -> Vec<El> {
+        unsafe {
+            let r = (|| {
+                let cache = self.ui.CreateCacheRequest()?;
+                cache.SetTreeFilter(&self.ui.RawViewCondition()?)?;
+                let k = self.ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0))?;
+                c.FindAllBuildCache(TreeScope_Descendants, &k, &cache)
+            })();
+            r.map(|l| (0..l.Length().unwrap_or(0).min(500)).filter_map(|i| l.GetElement(i).ok()).collect()).unwrap_or_default()
+        }
+    }
     /// One entry of a combo box in one step: asked about, opened, chosen, closed.
     fn choose(&mut self, a: &Value, e: &El, key: isize, w: HWND, app: &str, url: &str) -> R<Value> {
         let pick = clean(a["pick"].as_str().unwrap_or(""));
@@ -2290,6 +2347,9 @@ impl Hands {
         };
         let fits = |l: &[El]| l.iter().filter(|x| plain(&self.words(x)) == plain(pick)).cloned().collect::<Vec<_>>();
         let mut l = self.entries(c);
+        if l.is_empty() {
+            l = self.entries_raw(c);
+        }
         let mut hit = fits(&l);
         if hit.is_empty() {
             unsafe { way.ok_or("that list does not open in the background: take_over can do it")?.Expand() }.map_err(|_| "that list does not open in the background: take_over can do it".to_string())?;
@@ -2298,7 +2358,13 @@ impl Hands {
                 self.in_time()?;
                 nap(80);
                 l = all();
+                if l.is_empty() {
+                    l = self.entries_raw(c);
+                }
                 hit = fits(&l);
+            }
+            if l.is_empty() {
+                return no("that list does not open in the background: take_over can do it");
             }
         }
         let [x] = hit.as_slice() else {
@@ -2606,7 +2672,7 @@ pub fn main() {
             let mut r = match w.1.recv_timeout(Duration::from_secs(15)) {
                 Ok(r) => r,
                 Err(_) => {
-                    let why = format!("that app does not answer (while {}): the step was given up. Look at what it shows before you go on", *STAGE.lock().unwrap_or_else(|e| e.into_inner()));
+                    let why = format!("that app does not answer (while {}): the step was given up, and may still happen late. Look at that window again before any other step there", *STAGE.lock().unwrap_or_else(|e| e.into_inner()));
                     let _ = unsafe { CoCancelCall(w.2, 0) };
                     w = worker(choice.clone());
                     json!({"ok": false, "why": why})
