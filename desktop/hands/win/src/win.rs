@@ -2215,10 +2215,31 @@ impl Hands {
                     };
                     let mut near: Vec<(f64, &El)> = l.iter().map(|e| (far(e), e)).filter(|x| x.0 * dy > 0.0).map(|x| ((x.0 - want).abs(), x.1)).collect();
                     near.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let to = near.iter().take(60).filter(|x| self.in_page(x.1)).find_map(|x| unsafe { x.1.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) }.ok()).ok_or("nothing in that window scrolls in the background, or that is the end")?;
-                    self.in_time()?;
-                    unsafe { to.ScrollIntoView() }.map_err(|_| "that page does not scroll in the background".to_string())?;
-                    nap(200);
+                    // "ok" is no proof there: an item that is around the whole page, or a piece of text, says yes and stays. So the items out of sight first, and each must move
+                    let out = |e: &El| { let b = unsafe { e.CachedBoundingRectangle() }.unwrap_or_default(); if dy > 0.0 { b.top >= r.bottom } else { b.bottom <= r.top } };
+                    near.sort_by_key(|x| !out(x.1));
+                    let top = |e: &El| unsafe { e.CurrentBoundingRectangle() }.map(|b| b.top).unwrap_or_default();
+                    let (mut tried, mut moved) = (0, false);
+                    for (_, e) in near.iter().take(60).filter(|x| self.in_page(x.1)) {
+                        let Ok(to) = (unsafe { e.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) }) else { continue };
+                        self.in_time()?;
+                        tried += 1;
+                        let was = top(e);
+                        if unsafe { to.ScrollIntoView() }.is_ok() {
+                            let end = Instant::now() + Duration::from_millis(400);
+                            while !moved && Instant::now() < end {
+                                nap(40);
+                                moved = top(e) != was;
+                            }
+                        }
+                        if moved || tried == 6 {
+                            break;
+                        }
+                    }
+                    if !moved {
+                        return no(if tried == 0 { "nothing in that window scrolls in the background, or that is the end" } else { "that page does not scroll in the background" });
+                    }
+                    nap(120);
                     note = "look again: here it scrolls from item to item".into();
                 }
             }

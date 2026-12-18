@@ -65,14 +65,14 @@ def case(name, who, how):
     app = subprocess.Popen([sys.argv[2], "live", "--ignored", "--nocapture"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     k = None
     for _ in range(20):
-        k = next((x["window"] for x in c.step(kind="windows").get("windows", []) if "window" in x and "stop-proof" in x.get("title", "")), None)
+        seen = c.step(kind="windows"); k = next((x["window"] for x in seen.get("windows", []) if "window" in x and "stop-proof" in x.get("title", "")), None)
         if k: break
         time.sleep(.3)
-    r = c.step(kind="look", window=k) if k else {}; f = next((i["n"] for i in r.get("items", []) if i["r"] in ("edit", "document")), None)
-    if f is None: check(False, f"{name}: Notepad's text box was found: {k} {r.get('why')} {[(i['n'], i['r']) for i in r.get('items', [])][:12]}"); c.over = True; app.kill(); p.kill(); return
+    r = c.step(kind="look", window=k) if k else {}; f = next((i["n"] for i in r.get("items", []) if i["r"] in ("textarea", "textfield", "edit", "document")), None)
+    if f is None: check(False, f"{name}: Notepad's text box was found: {k} {r.get('why')} {[(i['n'], i['r']) for i in r.get('items', [])][:12]}"); print("     the list of windows:", str(seen)[:600]); c.over = True; app.kill(); print("     the app said:", (app.communicate()[0] or "")[-900:]); p.kill(); return
     if how == "real":
         x = c.step(kind="take", window=k, seconds=60); check(x.get("held") is True, f"{name}: the real mouse is asked about"); x = c.step(kind="take", window=k, seconds=60, yes=x.get("label", ""), ask=True)
-        check(x.get("ok") is True and u.GetForegroundWindow() == w, f"{name}: the agent has the real mouse: {x.get('why', '')}"); r = c.step(kind="look", window=k); f = next((i["n"] for i in r.get("items", []) if i["r"] in ("edit", "document")), f); c.step(kind="press", window=k, ref=f)
+        check(x.get("ok") is True and u.GetForegroundWindow() == w, f"{name}: the agent has the real mouse: {x.get('why', '')}"); r = c.step(kind="look", window=k); f = next((i["n"] for i in r.get("items", []) if i["r"] in ("textarea", "textfield", "edit", "document")), f); c.step(kind="press", window=k, ref=f)
     if how != "idle":
         for i in range(300): c.put({"kind": "type", "window": k, "ref": f, "text": f"line {i} of the text that Stop must cut off. " * 4} if how != "real" else {"kind": "type", "window": k, "text": f"line {i} of the text that Stop must cut off. " * 4})
         check(bool(until(lambda: size() > 250, 30)), f"{name}: the agent is typing ({size()} characters)")

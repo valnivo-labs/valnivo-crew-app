@@ -573,7 +573,7 @@ with section("the settings"):
         k, r = goes_to("ms-settings:display"); show(r, 40); ids("display")
         if k:
             there = r.get("url") == "settings:display"; works("settings: an allowed page is read", "Settings", there, {"url": r.get("url"), "note": r.get("note")})
-            i = find(r, "Night light") or next((i for i in r.get("items", []) if i["r"] == "button" and i.get("v") in ("0", "1")), None)
+            i = next((i for i in r.get("items", []) if i["r"] == "button" and i.get("v") in ("0", "1") and not i.get("off")), None)      # one that can be used: a machine without a screen has some switched off
             if there and i:
                 x = h.a("press", window=k, ref=i["n"]); check(x.get("held") is True and x["label"].startswith("Settings, display: "), f"quiet: a switch of the settings is asked about: {slim(x)}"); works("settings: the question says how it is now", "Settings", "(now o" in x.get("label", ""), x.get("label"))      # no yes: nothing is changed
                 check(h.a("press", window=k, ref=i["n"], yes="another", ask=True)["ok"] is False, "a yes to other words changes nothing")
