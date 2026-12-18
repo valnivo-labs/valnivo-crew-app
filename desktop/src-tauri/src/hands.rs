@@ -1,4 +1,4 @@
-//! Side by side (Kabil 18 Dec: "cant it just work in my computer while i'm working on it as well without a screenshare"): an agent works in
+//! Side by side, while the person goes on working and without a shared screen: an agent works in
 //! apps the person picked, in the background, on macOS and Windows. The page gives the app a grant's pass once; from then on the app asks Crew for work
 //! itself (POST /api/screen/app, outgoing only), so no screen share and no open chat tab is needed.
 //!

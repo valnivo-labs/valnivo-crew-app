@@ -1,4 +1,4 @@
-// Card 1071 (Kabil 1 Dec): Network access built into the app. Settings > Network access shows "Use this computer" only inside the app;
+// Card 1071: Network access built into the app. Settings > Network access shows "Use this computer" only inside the app;
 // switching it on asks Crew for a pairing code (the signed-in page, POST /api/console/vnb/pair) and hands it here; the app registers
 // itself (desktop/vnb-connector, the same vnb.v1 connector as the Node file), keeps the device secret in its OWN data folder (never in
 // the page, never in a log) and keeps the tunnel up, also after a restart, until the person switches it off or removes the computer.

@@ -10,7 +10,7 @@
 </style></head>
 <body><div class="b" role="alert"><span class="d" aria-hidden="true"></span><span id="t">The crew is controlling this computer</span></div>
 <script>
-  // Kabil 17 Nov: the warning the app keeps on top of every window while a crew agent has control (control.rs)
+  // The warning the app keeps on top of every window while a crew agent has control (control.rs)
   // 0.14.0 (input_guard.rs): mode=handsoff while the person's mouse and keyboard are paused; released once hands-off gave them back
   var q = new URLSearchParams(location.search), who = q.get("who") || "A crew agent", until = q.get("until") || "", mode = q.get("mode") || "";
   var head = who + " is controlling this computer" + (until ? " until " + until : "") + ". ";

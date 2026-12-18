@@ -1,4 +1,4 @@
-//! Give control, built into the app (Kabil 17 Nov: "why do we need a helper for this? shouldn't this be automatic?").
+//! Give control, built into the app, so nobody has to install a separate helper.
 //!
 //! A web page may not move the mouse or press keys; a native program on the computer may. The app is that program now: while it
 //! runs it answers the Console's chat on http://127.0.0.1:47614 with the same small protocol as desktop-helper/
@@ -23,8 +23,8 @@ use tauri::AppHandle;
 
 use crate::input_guard::{self as ig, Phase};
 
-pub const PORT: u16 = 47614;   // Kabil 17 Nov: Valnivo Console's app keeps 47613, so both apps can run side by side
-const ORIGINS: &[&str] = &["https://crew.valnivo.eu"];   // Kabil 17 Nov: the crew app's own desktop app; Valnivo Console (console.valnivo.eu) has its own app
+pub const PORT: u16 = 47614;   // Valnivo Console's app keeps 47613, so both apps can run side by side
+const ORIGINS: &[&str] = &["https://crew.valnivo.eu"];   // the crew app's own desktop app; Valnivo Console (console.valnivo.eu) has its own app
 const CORNER: i32 = 4;
 const PAUSE: Duration = Duration::from_secs(60);
 const TEXT_MAX: usize = 500;
@@ -106,7 +106,7 @@ pub fn mod_of(name: &str) -> Option<Key> {
     })
 }
 
-/// The stop corner: the top-left of the MAIN display only (its origin is 0,0 on macOS and Windows). Kabil 17 Nov: control ended by
+/// The stop corner: the top-left of the MAIN display only (its origin is 0,0 on macOS and Windows). Before, control ended by
 /// itself. The old check (x <= 4 && y <= 4, no lower bound) also matched every point left of and above the main display, so a
 /// screen placed left/above it (negative coordinates) counted as "the corner" as soon as the agent clicked there.
 pub fn in_stop_corner(x: f64, y: f64) -> bool {
@@ -366,7 +366,7 @@ pub struct CtlState {
     pub mode: &'static str,
 }
 
-/// The on-screen warning (Kabil 17 Nov: "the screen is under the crew's control: visible, as a warning"): a red banner window at the
+/// The on-screen warning that the screen is under the crew's control: a red banner window at the
 /// top of the shared screen, above every window, that clicks pass through; it goes when control ends (or 15 s after its end time).
 pub fn state_of(v: &Value) -> Option<CtlState> {
     if v.get("on") != Some(&Value::Bool(true)) {
@@ -388,7 +388,7 @@ const BANNER: &str = "crew-control";
 const BANNER_W: f64 = 640.0;
 const BANNER_H: f64 = 44.0;
 
-/// Kabil 17 Nov: "the control message on all the screens of the connected PC, not only the one the app is open on": one banner per
+/// The warning is on all the screens of the connected computer, not only the one the app is open on: one banner per
 /// connected display (labels crew-control-0, -1, ...), each at the top centre of its own screen.
 fn close_banners(a: &AppHandle) {
     use tauri::Manager;

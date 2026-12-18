@@ -1,5 +1,5 @@
-// crew-hands: works in chosen apps of this Mac in the background (card 1322, Kabil 18 Dec: "cant it just work in my computer while i'm working on it
-// as well without a screenshare"). Valnivo Crew's app starts it when the person gives control and ends it with the control; it talks only to the app,
+// crew-hands: works in chosen apps of this Mac in the background,
+// while the person goes on working and without a shared screen. Valnivo Crew's app starts it when the person gives control and ends it with the control; it talks only to the app,
 // one JSON line in, one out. It reads and operates windows through macOS Accessibility and takes pictures of single windows. It never moves the mouse,
 // never uses the clipboard, never brings an app forward, and never posts an event to the whole system: only to the chosen app's process.
 import AppKit

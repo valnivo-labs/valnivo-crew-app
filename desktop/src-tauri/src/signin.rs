@@ -1,4 +1,4 @@
-//! Kabil 4 Dec: Sign in with Google from the app. Google refuses its sign-in inside an app's web view, so the app opens Valnivo Crew's
+//! Sign in with Google from the app. Google refuses its sign-in inside an app's web view, so the app opens Valnivo Crew's
 //! sign-in in the person's normal browser. When they are signed in there, the browser opens valnivo-crew://signin?code=..&s=.. and the app
 //! trades that one-time code for its own session (https://crew.valnivo.eu/auth/desktop/redeem). The state `s` is random, made here and kept
 //! only in memory for ten minutes: a link the app did not start (someone else's code) is ignored, so nobody can sign the app into their account.
