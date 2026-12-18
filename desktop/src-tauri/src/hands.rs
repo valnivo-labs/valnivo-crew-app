@@ -571,6 +571,12 @@ mod tests {
         assert_eq!(p("https://crew-hands.invalid/yes/x"), None);
         assert_eq!(apps_of(&json!([{"id": "com.apple.Notes", "name": "Notes"}, {"id": "../x y"}, 3])), notes());
     }
+}
+
+/// Apart from the tests above, which need small shell scripts: this one runs on Windows too.
+#[cfg(test)]
+mod live {
+    use super::*;
     /// The whole way with the real crew-hands and a running Crew: CREW_LIVE="<origin> <pass> <app id>[,<app id>]" VALNIVO_HANDS=<path> cargo test live -- --ignored
     /// It ends when Crew ends the grant.
     #[test]

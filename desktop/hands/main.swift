@@ -73,8 +73,10 @@ func frame(_ e: E) -> CGRect? {
 }
 func actions(_ e: E) -> [String] { if Date() > stopAt { return [] }; var n: CFArray?; return AXUIElementCopyActionNames(e, &n) == .success ? (n as? [String]) ?? [] : [] }
 func settable(_ e: E, _ a: String) -> Bool { var c = DarwinBoolean(false); return AXUIElementIsAttributeSettable(e, a as CFString, &c) == .success && c.boolValue }
-func browser(_ a: NSRunningApplication) -> Bool { let b = (a.bundleIdentifier ?? "").lowercased(); return chromium(a) || ["com.apple.safari", "org.mozilla", "com.kagi", "app.zen-browser", "com.duckduckgo"].contains { b.hasPrefix($0) } }
-func chromium(_ a: NSRunningApplication) -> Bool { let b = (a.bundleIdentifier ?? "").lowercased(); return ["com.google.chrome", "org.chromium", "com.microsoft.edgemac", "com.brave", "company.thebrowser", "com.operasoftware", "com.vivaldi"].contains { b.hasPrefix($0) } }
+func browser(_ a: NSRunningApplication) -> Bool { browserId(a.bundleIdentifier ?? "") }
+func browserId(_ id: String) -> Bool { let b = id.lowercased(); return chromiumId(id) || ["com.apple.safari", "org.mozilla", "com.kagi", "app.zen-browser", "com.duckduckgo"].contains { b.hasPrefix($0) } }
+func chromium(_ a: NSRunningApplication) -> Bool { chromiumId(a.bundleIdentifier ?? "") }
+func chromiumId(_ id: String) -> Bool { let b = id.lowercased(); return ["com.google.chrome", "org.chromium", "com.microsoft.edgemac", "com.brave", "company.thebrowser", "com.operasoftware", "com.vivaldi"].contains { b.hasPrefix($0) } }
 /// As Crew cleans what it shows: signs nobody can see become spaces, or a yes would never match the question.
 func clip(_ s: String, _ n: Int) -> String { let t = String(String.UnicodeScalarView(s.unicodeScalars.map { [.control, .format, .surrogate, .privateUse, .unassigned].contains($0.properties.generalCategory) ? " " : $0 })).split(whereSeparator: \.isWhitespace).joined(separator: " "); return t.count > n ? String(t.prefix(n)) + "…" : t }
 /// The words on it: its own, else those inside it.
@@ -303,10 +305,32 @@ final class Hands {
     return out.values.sorted { let a = $0["on"] as! Bool, b = $1["on"] as! Bool; return a != b ? a : ($0["name"] as! String).lowercased() < ($1["name"] as! String).lowercased() }
   }
   /// Open a chosen app without bringing it to the front. Some come forward anyway: then the person gets their window back at once.
-  func open(_ id: String) async throws -> [String: Any] {
+  /// A browser can be given an address: it then gets a new window of its own, and the person's windows and tabs stay as they are.
+  func open(_ id: String, _ address: String? = nil) async throws -> [String: Any] {
     let id = all && !id.contains(".") ? apps().first { ($0["name"] as? String ?? "").lowercased() == id.lowercased() }?["id"] as? String ?? id : id
     guard may(id), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { throw No(all ? "there is no such app here that may be used" : "that app is not one the person chose") }
-    return try await launch(url, nil)
+    guard let address else { return try await launch(url, nil) }
+    guard let u = URL(string: address), ["http", "https"].contains(u.scheme?.lowercased() ?? ""), !badPage(address) else { throw No("that page is off limits (Crew's own pages, browser settings, password sites)") }
+    let on = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier?.lowercased() == id.lowercased() }
+    let mine = on.flatMap { $0.processIdentifier == front() ? el(axApp($0), "AXFocusedWindow") : nil }      // the person is in that browser: their window comes back to the front
+    let had = Set(on.map { els(axApp($0), "AXWindows").map { CFHash($0) } } ?? [])
+    guard chromiumId(id) || browserId(id) && had.isEmpty else { throw No(browserId(id) ? "that browser opens no window of its own in the background: use go in a window of it that shows no page of the person's, or ask them to open a new one" : "that app is not a browser") }
+    let before = front(), c = NSWorkspace.OpenConfiguration(); c.activates = false; c.addsToRecentItems = false; c.promptsUserIfNeeded = false
+    do {
+      if chromiumId(id) { c.arguments = ["--new-window", u.absoluteString]; c.createsNewApplicationInstance = on != nil; _ = try await NSWorkspace.shared.openApplication(at: url, configuration: c) }      // a second start hands the address to the browser that runs, and ends
+      else { _ = try await NSWorkspace.shared.open([u], withApplicationAt: url, configuration: c) }
+    } catch { throw No("macOS did not open it: " + clip(error.localizedDescription, 100)) }
+    let end = Date().addingTimeInterval(10); var pid: pid_t = 0, new = false
+    while Date() < end, !new {
+      await pause(80)
+      for a in NSWorkspace.shared.runningApplications where a.bundleIdentifier?.lowercased() == id.lowercased() && !a.isTerminated && a.isFinishedLaunching {
+        if pid != a.processIdentifier, a.processIdentifier == on?.processIdentifier || on == nil { pid = a.processIdentifier; guardFront(pid, before, 10) }
+        if els(axApp(a), "AXWindows").contains(where: { !had.contains(CFHash($0)) }) { new = true }
+      }
+    }
+    if let on, let mine { for _ in 0..<12 { await pause(80); if let f = el(axApp(on), "AXFocusedWindow"), !CFEqual(f, mine) { AXUIElementSetAttributeValue(mine, "AXMain" as CFString, kCFBooleanTrue); AXUIElementPerformAction(mine, "AXRaise" as CFString) } } }
+    else { await pause(500) }
+    return new ? ["went": true, "note": "its new window is in the windows list"] : ["note": "it shows no new window yet: call windows again in a moment"]
   }
   /// Start an app, or a file in it, behind the person's window.
   func launch(_ url: URL, _ file: URL?) async throws -> [String: Any] {
@@ -340,6 +364,7 @@ final class Hands {
       for w in els(axApp(a), "AXWindows") {
         let title = str(w, "AXTitle"), name = a.localizedName ?? ""
         guard let r = frame(w), r.width > 60, r.height > 40 else { continue }
+        if chromium(a), title.isEmpty, str(w, "AXSubrole") == "AXUnknown" { continue }      // the strips of a full screen window, no windows
         let small = flag(w, "AXMinimized") == true
         let same = mine.compactMap { d -> CGWindowID? in
           guard let b = d["kCGWindowBounds"], let q = CGRect(dictionaryRepresentation: b as! CFDictionary), let n = d["kCGWindowNumber"] as? Int, !taken.contains(CGWindowID(n)) else { return nil }
@@ -1071,7 +1096,7 @@ final class Hands {
         switch a["kind"] as? String ?? "" {
         case "windows": return ["ok": true, "windows": windows().map { w -> [String: Any] in var o: [String: Any] = ["app": w.name, "id": w.id]; if let x = w.win { do { _ = try page(x); o["window"] = w.key; o["title"] = clip(w.title, 120); if !w.note.isEmpty { o["note"] = w.note } } catch { let w0 = (error as? No)?.why ?? "not readable"; o["note"] = w0; if w0 == UNREAD { o["window"] = w.key; o["title"] = clip(w.title, 120) } } } else { o["title"] = clip(w.title, 120); o["note"] = w.note }; return o }]
         case "look": var r = try await look(a["window"] as? String ?? ""); r["ok"] = true; return r
-        case "open": var r = try await open(a["app"] as? String ?? ""); r["ok"] = true; return r
+        case "open": var r = try await open(a["app"] as? String ?? "", a["url"] as? String); r["ok"] = true; return r
         default: var r = try await act(a); if r["ok"] == nil { r["ok"] = true }; return r
         }
       default: throw No("unknown request")

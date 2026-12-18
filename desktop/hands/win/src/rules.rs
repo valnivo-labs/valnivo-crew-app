@@ -152,6 +152,17 @@ pub fn browser(id: &str) -> bool {
     ["chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "arc", "chromium", "zen", "librewolf", "duckduckgo", "iexplore", "waterfox", "floorp", "palemoon", "seamonkey", "thorium", "browser", "whale", "helium", "comet", "dia", "maxthon", "epic", "tor", "mullvadbrowser", "360chrome", "qqbrowser", "slimjet", "iridium"].contains(&base(id).as_str())
         || ["mozilla.firefox", "thebrowsercompany.arc", "duckduckgo.", "brave.browser"].iter().any(|x| base(id).contains(x))
 }
+/// How that browser is told to show an address in a new window; None for one that is not known to do it.
+pub fn new_window(id: &str) -> Option<&'static str> {
+    if id.contains('!') || !id.to_lowercase().ends_with(".exe") {
+        return None;
+    }
+    match base(id).as_str() {
+        "chrome" | "msedge" | "brave" | "vivaldi" | "opera" | "chromium" => Some("--new-window"),
+        "firefox" | "librewolf" | "waterfox" => Some("-new-window"),
+        _ => None,
+    }
+}
 pub fn chat(id: &str) -> bool {
     let b = base(id);
     ["slack", "discord", "teams", "whatsapp", "telegram", "signal", "zoom", "messenger", "skype"].iter().any(|x| b.contains(x))
@@ -531,6 +542,12 @@ pub fn clip(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_window() {
+        assert_eq!(new_window(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), Some("--new-window"));
+        assert_eq!(new_window(r"C:\Program Files\Mozilla Firefox\firefox.exe"), Some("-new-window"));
+        assert!(new_window(r"C:\Windows\System32\cmd.exe").is_none() && new_window("Mozilla.Firefox_n80bbvh6b1yt2!App").is_none());
+    }
     #[test]
     fn apps() {
         assert!(never(r"C:\Program Files\1Password\app\8\1Password.exe") && never(r"C:\Windows\regedit.exe") && never(r"C:\x\Valnivo Crew.exe") && never(""));

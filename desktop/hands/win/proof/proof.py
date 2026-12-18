@@ -420,6 +420,14 @@ def goes(name, exe, args, how):
     h.q(op="allow", apps=[exe], quiet=True); p, w = started([exe, *args, "http://127.0.0.1:8791/mail.html"], "proof mail", 60); k = h.win("proof mail", 20)
     if not k: works("go", f"{name} ({how})", False, "no window"); return p, None
     was = small(k)
+    # an address with open: a new window of its own, and the one that is there keeps its page
+    for url in ("https://crew.valnivo.eu/", "javascript:alert(1)", "file:///C:/", 'http://127.0.0.1:8791/" --load-extension=x', "http://127.0.0.1:8791/ --flag", "--flag"): x = h.a("open", app=exe, url=url); check(not x["ok"], f"{name}: open with {url[:40]} is refused: {x.get('why', '')[:50]}")
+    had = {x.get("window") for x in h.a("windows")["windows"]}; x = h.a("open", app=exe, url="http://127.0.0.1:8791/second.html?own"); time.sleep(1)
+    new = [x.get("window") for x in h.a("windows")["windows"] if x.get("window") and x.get("window") not in had]
+    works("an address in a new window", f"{name} ({how})", any("second.html?own" in h.a("look", window=n).get("url", "") for n in new), {"ms": x["ms"], "new": len(new), "why": x.get("why"), "note": x.get("note")})
+    check("mail.html" in h.a("look", window=k).get("url", ""), f"{name}: the window that was open keeps its page")
+    for n in new: u.PostMessageW(hwnd(n), 16, 0, 0)
+    time.sleep(.5); was = small(k)
     for url in ("https://crew.valnivo.eu/", "javascript:alert(1)", "file:///C:/", "edge://settings", "chrome://settings", "https://a@crew.valnivo.eu/", r"\\127.0.0.1\share", "//127.0.0.1/share", "devtools://devtools/bundled/inspector.html", "https://my.1password.com/", 'http://127.0.0.1:8791/ --flag', "https://crew.valnivo.eu\\.example.org/"): x = h.a("go", window=k, url=url); check(not x["ok"] and not x.get("held"), f"{name}: {url} is refused: {x.get('why', '')[:50]}")
     x = h.a("go", window=k, url="http://127.0.0.1:8791/second.html"); time.sleep(1); r = h.a("look", window=k); there = "second.html" in r.get("url", "")
     if not there: time.sleep(3); r = h.a("look", window=k); there = "second.html" in r.get("url", "")

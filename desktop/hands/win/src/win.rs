@@ -552,7 +552,8 @@ impl Hands {
         json!(out.iter().map(|o| json!({"id": o.0, "name": o.1, "on": o.2, "strong": strong(&o.0)})).collect::<Vec<_>>())
     }
     /// Open a chosen app without bringing it to the front.
-    fn open(&self, id: &str) -> R<Value> {
+    /// A browser can be given an address: it then gets a new window of its own, and the person's windows and tabs stay as they are.
+    fn open(&self, id: &str, address: Option<&str>) -> R<Value> {
         // with all apps allowed: still only one that is installed or open, never just any program file
         let known = self.allowed.iter().find(|a| same_app(a, id)).cloned().or_else(|| if self.every { self.apps().as_array()?.iter().filter_map(|a| a["id"].as_str()).find(|a| same_app(a, id)).map(str::to_string) } else { None });
         let Some(id) = known.filter(|x| self.may(x)) else { return no("that app is not one the person chose") };
@@ -560,6 +561,20 @@ impl Hands {
         if changes_computer(id) || !id.contains('!') && !id.to_lowercase().ends_with(".exe") {
             return no("that is no program: only the person opens it");
         }
+        let address = match address {
+            None => None,
+            Some(u) => {
+                let u = web_address(u).ok_or("url is a whole web address, starting with http:// or https://")?;
+                if bad_page(&u) {
+                    return no("that page is off limits (Crew's own pages, browser settings, password sites)");
+                }
+                // it goes into a command line: nothing in it may end the address or start another option
+                let (Some(flag), false) = (new_window(id), u.chars().any(|c| c.is_whitespace() || c.is_control() || "\"\\".contains(c))) else {
+                    return no("that app opens no address in a window of its own: use go in a window of it, or ask the person");
+                };
+                Some(format!(" {flag} \"{u}\""))
+            }
+        };
         let (before, had) = (front(), self.mine(id).len());
         let it = id.to_string();
         guard_front(move |f| opened(f, &it), before, 12);
@@ -570,7 +585,7 @@ impl Hands {
                 // a command window starts hidden and is then shown without the focus: else Windows may start its Terminal app instead, in front and
                 // outside what was picked, and a command window that has the front cannot be sent back
                 let hidden = ["cmd", "powershell", "pwsh"].contains(&base(id).as_str());
-                let (exe, mut line) = (wide(id), wide(&format!("\"{id}\"")));
+                let (exe, mut line) = (wide(id), wide(&format!("\"{id}\"{}", address.as_deref().unwrap_or(""))));
                 let dir = wide(&std::path::Path::new(id).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
                 let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE }.0 as u16, ..Default::default() };
                 let mut pi = PROCESS_INFORMATION::default();
@@ -608,12 +623,16 @@ impl Hands {
                 ready += 1;
             }
         }
-        Ok(match (ready, stole) {
+        let mut out = match (ready, stole) {
             (0, _) => json!({"note": "it was started but shows no new window yet: call windows in a moment, or ask the person"}),
             (_, true) if opened(front(), id) => json!({"note": "it came to the front and Windows did not let it be sent back: tell the person"}),
             (_, true) => json!({"note": "it came to the front for a moment; the person has their window back"}),
             _ => json!({}),
-        })
+        };
+        if address.is_some() && ready > 0 {
+            out["went"] = json!(true);
+        }
+        Ok(out)
     }
     fn mine(&self, id: &str) -> Vec<HWND> {
         top_windows().into_iter().filter(|w| app_of(*w).is_some_and(|a| same_app(&a, id)) && counts(id, *w)).collect()
@@ -2574,7 +2593,7 @@ impl Hands {
                         }
                         r => r?,
                     },
-                    "open" => self.open(a["app"].as_str().unwrap_or(""))?,
+                    "open" => self.open(a["app"].as_str().unwrap_or(""), a["url"].as_str())?,
                     _ => self.act(a)?,
                 };
                 if r.get("ok").is_none() {

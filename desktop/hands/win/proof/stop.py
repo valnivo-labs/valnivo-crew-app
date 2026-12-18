@@ -57,6 +57,11 @@ def front():
 def notepad():
     f = os.path.join(tempfile.mkdtemp(), "stop-proof.txt"); open(f, "w").close(); p = subprocess.Popen(["notepad.exe", f]); w = until(lambda: u.FindWindowW("Notepad", None), 30); time.sleep(1); return p, w
 def edit(w): return u.FindWindowExW(w, None, "Edit", None) or u.FindWindowExW(u.FindWindowExW(w, None, "NotepadTextBox", None), None, "RichEditD2DPT", None)
+def end_app(app):
+    """end the app and what it started (that would keep its output open), and give back what it said"""
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(app.pid)], capture_output=True)
+    try: return app.communicate(timeout=10)[0] or ""
+    except subprocess.TimeoutExpired: return "(no output: something still holds it)"
 def case(name, who, how):
     """who ends it: crew (the person in Crew) or app (Stop in the app's window)"""
     global now
@@ -69,7 +74,7 @@ def case(name, who, how):
         if k: break
         time.sleep(.3)
     r = c.step(kind="look", window=k) if k else {}; f = next((i["n"] for i in r.get("items", []) if i["r"] in ("textarea", "textfield", "edit", "document")), None)
-    if f is None: check(False, f"{name}: Notepad's text box was found: {k} {r.get('why')} {[(i['n'], i['r']) for i in r.get('items', [])][:12]}"); print("     the list of windows:", str(seen)[:600]); c.over = True; app.kill(); print("     the app said:", (app.communicate()[0] or "")[-900:]); p.kill(); return
+    if f is None: check(False, f"{name}: Notepad's text box was found: {k} {r.get('why')} {[(i['n'], i['r']) for i in r.get('items', [])][:12]}"); print("     the list of windows:", str(seen)[:600]); c.over = True; print("     the app said:", end_app(app)[-900:]); p.kill(); return
     if how == "real":
         x = c.step(kind="take", window=k, seconds=60); check(x.get("held") is True, f"{name}: the real mouse is asked about"); x = c.step(kind="take", window=k, seconds=60, yes=x.get("label", ""), ask=True)
         check(x.get("ok") is True and u.GetForegroundWindow() == w, f"{name}: the agent has the real mouse: {x.get('why', '')}"); r = c.step(kind="look", window=k); f = next((i["n"] for i in r.get("items", []) if i["r"] in ("textarea", "textfield", "edit", "document")), f); c.step(kind="press", window=k, ref=f)
@@ -82,7 +87,7 @@ def case(name, who, how):
     else: open(stop, "w").close()
     until(lambda: not running(), 10, 0); gone = time.time() - t; n = size()
     try: log = app.communicate(timeout=15)[0]
-    except subprocess.TimeoutExpired: app.kill(); log = "the app's side did not end"
+    except subprocess.TimeoutExpired: log = "the app's side did not end " + end_app(app)[-300:]
     ended = time.time() - t; time.sleep(1.5); limit = 1.5 if who == "app" else 2.5
     check(gone < limit and not running(), f"{name}: crew-hands was gone after {gone * 1000:.0f} ms (the app said so after {ended * 1000:.0f} ms: {next((l for l in log.splitlines() if l.startswith('ended')), log[-200:])})")
     check(size() == n, f"{name}: nothing was typed after it ({n} characters, then {size()})")
