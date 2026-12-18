@@ -71,12 +71,23 @@ fn pid_of(w: HWND) -> u32 {
 }
 /// The person's window back in front. Windows lets a background program do that only together with the thread that has the front now.
 fn give_back(w: HWND) {
-    unsafe {
-        let (me, now) = (GetCurrentThreadId(), GetWindowThreadProcessId(front(), None));
-        let joined = now != 0 && now != me && AttachThreadInput(me, now, true).as_bool();
-        let _ = SetForegroundWindow(w);
-        if joined {
-            let _ = AttachThreadInput(me, now, false);
+    for _ in 0..8 {
+        unsafe {
+            let (me, now) = (GetCurrentThreadId(), GetWindowThreadProcessId(front(), None));
+            let joined = now != 0 && now != me && AttachThreadInput(me, now, true).as_bool();
+            let _ = SetForegroundWindow(w);
+            if joined {
+                let _ = AttachThreadInput(me, now, false);
+            }
+            nap(20);
+            if front() == w || !IsWindow(Some(w)).as_bool() {
+                return;
+            }
+            SwitchToThisWindow(w, true);
+            nap(30);
+            if front() == w {
+                return;
+            }
         }
     }
 }
@@ -257,6 +268,7 @@ impl Hands {
         unsafe {
             let ui: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
             if let Ok(u) = ui.cast::<IUIAutomation2>() {
+                let _ = u.SetAutoSetFocus(false); // else every press and fill brings the app to the front
                 let _ = u.SetConnectionTimeout(2500);
                 let _ = u.SetTransactionTimeout(6000);
             }
@@ -969,7 +981,7 @@ impl Hands {
                 // a key goes to a window, and there to whatever has the cursor: only when that is surely this item
                 let own = unsafe { e.CurrentNativeWindowHandle() }.ok().filter(|h| !h.is_invalid() && *h != w);
                 let here = unsafe { e.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
-                let Some(to) = own.or_else(|| here.then(|| self.handle(&e, w))) else { return no("keys do not reach that item in the background: press its button instead") };
+                let Some(to) = own.or_else(|| here.then(|| self.handle(&e, w))) else { return no(if browser(&app) && !self.in_page(&e) { "the address bar does not take Return in the background on Windows: press a link in the page, or ask the person to open the page" } else { "keys do not reach that item in the background: press its button instead" }) };
                 self.key_to(to, vk.0)?;
                 if vk == VK_RETURN {
                     self.typed.remove(&key);
@@ -1038,7 +1050,13 @@ impl Hands {
                 }
                 let mut r = match a["kind"].as_str().unwrap_or("") {
                     "windows" => json!({"windows": self.windows()}),
-                    "look" => self.look(win_key(a)?)?,
+                    "look" => match self.look(win_key(a)?) {
+                        Err(e) if e.starts_with("the window changed while looking") => {
+                            nap(700); // an app made of web pages that just woke up, or a page that was still loading
+                            self.look(win_key(a)?)?
+                        }
+                        r => r?,
+                    },
                     "open" => self.open(a["app"].as_str().unwrap_or(""))?,
                     _ => self.act(a)?,
                 };

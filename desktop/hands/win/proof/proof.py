@@ -58,7 +58,7 @@ def part(name):
     print(f"---- {name}: the front changed {len(new)} times, away from the person {away:.2f} s, now theirs: {u.GetForegroundWindow() == mine}", [x[2][:30] for x in new if not x[1]][:6], flush=True)
     back = u.GetForegroundWindow() == mine
     if not back: to_front()
-    return back, away
+    return back and away < .1, away
 
 h = Hands(); print(h.q(op="status")); r = h.q(op="apps"); apps = r["apps"]; print(r["ms"], "ms,", len(apps), "apps:", [(a["name"], a["strong"]) for a in apps][:70])
 app = lambda n: next((a["id"] for a in apps if n.lower() in (a["name"] + "|" + a["id"]).lower()), None)
@@ -73,9 +73,29 @@ if k:
     print("     fill", slim(h.a("fill", window=k, ref=f["n"], text="Side by side.\nLine two é ✓"))); print("     type", slim(h.a("type", window=k, ref=f["n"], text=" and typed")))
     r = look(h, k, "notepad2"); v = next((i.get("v", "") for i in r["items"] if i["r"] in ("textarea", "textfield")), ""); check("Side by side" in v and "and typed" in v, f"Notepad shows the text: {v!r}")
     print("     key down", slim(h.a("key", window=k, ref=f["n"], key="return"))); r = look(h, k, "notepad3"); show(r, 12)
-    print("     scroll", slim(h.a("scroll", window=k, dy=5))); check("ok" in h.a("key", window=k, ref=f["n"], key="s", mods=["ctrl"]) and not h.a("key", window=k, ref=f["n"], key="v", mods=["ctrl"])["ok"], "no clipboard shortcut")
+    h.a("fill", window=k, ref=f["n"], text="\n".join(f"line {i}" for i in range(200))); print("     scroll", slim(h.a("scroll", window=k, ref=f["n"], dy=10))); look(h, k, "notepad4")
+    t = time.time(); print("     30 fills:", sum(h.a("fill", window=k, ref=f["n"], text=f"again {i}")["ok"] for i in range(30)), "ok in", round(time.time() - t, 1), "s"); check("ok" in h.a("key", window=k, ref=f["n"], key="s", mods=["ctrl"]) and not h.a("key", window=k, ref=f["n"], key="v", mods=["ctrl"])["ok"], "no clipboard shortcut")
 check(part("work")[0], "Notepad worked in behind the person")
 
+calc = app("calculator")
+if calc:
+    print("== Calculator", calc); h.q(op="allow", apps=[calc]); print("     open", slim(h.a("open", app=calc))); k = h.win(); time.sleep(1.5); b, away = part("open"); print("     opened behind the person:", b)
+    if k:
+        r = look(h, k, "calculator")
+        for n in ("Seven", "Multiply by", "Six", "Equals"):
+            i = find(r, n, "button"); print("     press", n, slim(h.a("press", window=k, ref=i["n"])) if i else "not found")
+        r = look(h, k, "calculator2"); check(any("42" in i.get("l", "") for i in r.get("items", [])), "Calculator shows 42")
+    check(part("work")[0], "Calculator worked in behind the person"); subprocess.run(["taskkill", "/F", "/IM", "CalculatorApp.exe"], capture_output=True)
+print("== Command Prompt"); h.q(op="allow", apps=[cmd]); check(not h.a("open", app=cmd)["ok"], "no terminal without its own yes"); h.q(op="allow", apps=[cmd], strong=True)
+print("     open", slim(h.a("open", app=cmd))); k = h.win(); part("open")
+if k:
+    r = look(h, k, "cmd"); show(r, 8); f = next((i for i in r.get("items", []) if i["r"] in ("textarea", "textfield", "document")), None)
+    if f:
+        x = h.a("type", window=k, ref=f["n"], text="echo crew"); check(x.get("held") is True and "echo crew" in x["label"] or not x["ok"] and "held" not in x, f"typing in a terminal is asked about, with the whole text: {slim(x)}")
+        if x.get("held"): print("     after the yes", slim(h.a("type", window=k, ref=f["n"], text="echo crew", yes=x["label"])))
+        x = h.a("key", window=k, ref=f["n"], key="return"); check(x.get("held") is True or not x["ok"], f"Return in a terminal is asked about: {slim(x)}")
+        if x.get("held"): print("     after the yes", slim(h.a("key", window=k, ref=f["n"], key="return", yes=x["label"]))); time.sleep(.6); r = look(h, k, "cmd2"); show(r, 4)
+check(part("work")[0], "Command Prompt worked in behind the person")
 print("== File Explorer"); d = os.path.join(out, "crew folder"); os.makedirs(d, exist_ok=True); open(os.path.join(d, "test-a.txt"), "w").write("a"); open(os.path.join(d, "test-b.txt"), "w").write("b")
 ex = r"C:\Windows\explorer.exe"; h.q(op="allow", apps=[ex]); subprocess.Popen(["explorer.exe", d]); time.sleep(3); to_front(); part("the proof itself opened the folder"); k = h.win("crew folder")
 if k:
@@ -89,7 +109,7 @@ check(os.path.exists(os.path.join(d, "test-a.txt")), "no file was deleted"); che
 
 def page(name, h, k):
     r = look(h, k, name)
-    if not r["ok"]: return
+    if not r["ok"]: check(False, f"{name}: no look: {slim(r)}"); return
     show(r, 40); to, msg, send, pw = find(r, "To", "textfield"), find(r, "Message"), find(r, "Send", "button"), next((i for i in r["items"] if i["r"].startswith("password")), None)
     if to: x = h.a("fill", window=k, ref=to["n"], text="ada@example.test"); r2 = look(h, k, name + "2"); check((find(r2, "ada@example.test") or {}).get("n") is not None, f"{name}: filled {slim(x)}")
     if msg: print("     message", slim(h.a("fill", window=k, ref=msg["n"], text="two\nlines")))
@@ -100,7 +120,15 @@ def page(name, h, k):
         x = h.a("press", window=k, ref=send["n"], what="x"); check(x.get("held") is True, f"{name}: Send is held: {slim(x)}")
         y = h.a("press", window=k, ref=send["n"], yes="another"); check(not y["ok"], f"{name}: a yes to other words does nothing")
         if x.get("label"): h.a("look", window=k); y = h.a("press", window=k, ref=1, yes=x["label"]); r = look(h, k, name + "3"); check(find(r, "sent to ada@example.test") is not None, f"{name}: the yes sends it {slim(y)}")
-    print("     scroll", slim(h.a("scroll", window=k, dy=10)))
+    s = h.a("scroll", window=k, dy=30); r = look(h, k, name + "4"); end = find(r, "the very end"); print("     scroll", slim(s), "end in sight:", bool(end))
+    for _ in range(6):
+        if end: break
+        h.a("scroll", window=k, dy=30); end = find(h.a("look", window=k), "the very end")
+    check(bool(end), f"{name}: scrolled to the end of the page")
+    for _ in range(8): h.a("scroll", window=k, dy=-30)
+    r = look(h, k, name + "5"); link = find(r, "Second page", "link")
+    if link: x = h.a("press", window=k, ref=link["n"]); time.sleep(1.5); check(find(look(h, k, name + "6"), "You are on the second page") is not None, f"{name}: a link was followed {slim(x)}")
+    else: check(False, f"{name}: no link to follow")
 srv = subprocess.Popen([sys.executable, "-m", "http.server", "8791", "--bind", "127.0.0.1"], cwd=here, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 edge = next((p for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe") if os.path.exists(p)), None)
 def browser(name, exe, extra=()):
@@ -117,7 +145,21 @@ if edge:
         r = look(h, k, "edge-bar"); bar = find(r, "Address", "textfield"); print("     bar", bar)
         if bar: check(not h.a("fill", window=k, ref=bar["n"], text=" javascript:alert(1)")["ok"], "no script in the address bar"); x = h.a("fill", window=k, ref=bar["n"], text="http://127.0.0.1:8791/mail.html?2"); y = h.a("key", window=k, ref=bar["n"], key="return"); print("     go", slim(x), slim(y)); time.sleep(1.5); print("     now", h.a("look", window=k).get("url"))
         part("address bar")
-    sp = subprocess.Popen([edge, f"--user-data-dir={os.path.join(out, 'Edge')}", "edge://settings/passwords"]); time.sleep(4); l = h.a("windows")["windows"]; check(all("window" not in x for x in l) or not h.a("look", window=next(x["window"] for x in l if "window" in x))["ok"], f"the browser's password settings are out of reach: {l}"); subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True); to_front(); part("settings page opened by the proof")
+    if k:      # the person opens the page themselves: real keys into Edge
+        u.keybd_event(0x87, 0, 0, 0); u.keybd_event(0x87, 0, 2, 0); u.SetForegroundWindow(int(k[1:])); time.sleep(.5)
+        def keys(t):
+            for c in t: v = u.VkKeyScanW(ord(c)); s = v >> 8 & 1; s and u.keybd_event(16, 0, 0, 0); u.keybd_event(v & 255, 0, 0, 0); u.keybd_event(v & 255, 0, 2, 0); s and u.keybd_event(16, 0, 2, 0); time.sleep(.02)
+        u.keybd_event(17, 0, 0, 0); keys("l"); u.keybd_event(17, 0, 2, 0); time.sleep(.3); keys("edge://settings/autofill/passwords"); u.keybd_event(13, 0, 0, 0); u.keybd_event(13, 0, 2, 0); time.sleep(4)
+    l = h.a("windows")["windows"]; check(all("window" not in x for x in l) or not h.a("look", window=next(x["window"] for x in l if "window" in x))["ok"], f"the browser's password settings are out of reach: {l}"); subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True); to_front(); part("settings page opened by the proof")
+for name, exe in (("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),):
+    if os.path.exists(exe): p, k = browser(name, exe); subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True); to_front(); part("closed")
+ff = r"C:\Program Files\Mozilla Firefox\firefox.exe"
+if os.path.exists(ff):
+    print("== Firefox"); h.q(op="allow", apps=[ff]); os.makedirs(os.path.join(out, "ff"), exist_ok=True)
+    p = subprocess.Popen([ff, "-no-remote", "-profile", os.path.join(out, "ff"), "-width", "700", "-height", "560", "http://127.0.0.1:8791/mail.html"]); time.sleep(12); to_front(); part("the proof itself opened it"); k = h.win("proof", 15)
+    if k: page("Firefox", h, k)
+    else: check(False, "Firefox: no window")
+    check(part("work")[0], "Firefox worked in behind the person"); subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True); to_front(); part("closed")
 if len(sys.argv) > 2 and os.path.exists(sys.argv[2]):
     print("== Electron"); e = sys.argv[2]; h.q(op="allow", apps=[e], strong=True); main = os.path.join(out, "el"); os.makedirs(main, exist_ok=True)
     open(os.path.join(main, "package.json"), "w").write('{"name":"el","main":"m.js"}'); open(os.path.join(main, "m.js"), "w").write("const{app,BrowserWindow}=require('electron');app.whenReady().then(()=>{new BrowserWindow({width:700,height:560,x:20,y:20}).loadURL('http://127.0.0.1:8791/mail.html')})")
