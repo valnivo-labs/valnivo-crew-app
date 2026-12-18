@@ -1,4 +1,4 @@
-//! Give control, built into the app (Kabil 17 Nov: "why do we need a helper for this? shouldn't this be automatic?").
+//! Give control, built into the app.
 //!
 //! A web page may not move the mouse or press keys; a native program on the computer may. The app is that program now: while it
 //! runs it answers the Console's chat on http://127.0.0.1:47614 with the same small protocol as desktop-helper/
@@ -23,8 +23,8 @@ use tauri::AppHandle;
 
 use crate::input_guard::{self as ig, Phase};
 
-pub const PORT: u16 = 47614;   // Kabil 17 Nov: Valnivo Console's app keeps 47613, so both apps can run side by side
-const ORIGINS: &[&str] = &["https://crew.valnivo.eu"];   // Kabil 17 Nov: the crew app's own desktop app; Valnivo Console (console.valnivo.eu) has its own app
+pub const PORT: u16 = 47614;   // Valnivo Console's app keeps 47613, so both apps can run side by side
+const ORIGINS: &[&str] = &["https://crew.valnivo.eu"];   // the crew app's own desktop app; Valnivo Console (console.valnivo.eu) has its own app
 const CORNER: i32 = 4;
 const PAUSE: Duration = Duration::from_secs(60);
 const TEXT_MAX: usize = 500;
@@ -106,7 +106,7 @@ pub fn mod_of(name: &str) -> Option<Key> {
     })
 }
 
-/// The stop corner: the top-left of the MAIN display only (its origin is 0,0 on macOS and Windows). Kabil 17 Nov: control ended by
+/// The stop corner: the top-left of the MAIN display only (its origin is 0,0 on macOS and Windows). control ended by
 /// itself. The old check (x <= 4 && y <= 4, no lower bound) also matched every point left of and above the main display, so a
 /// screen placed left/above it (negative coordinates) counted as "the corner" as soon as the agent clicked there.
 pub fn in_stop_corner(x: f64, y: f64) -> bool {
@@ -345,7 +345,10 @@ fn respond(req: tiny_http::Request, code: u16, body: Value, origin: Option<&str>
 pub fn start(app: AppHandle) -> bool {
     let port = std::env::var("VALNIVO_HELPER_PORT").ok().and_then(|v| v.parse::<u16>().ok()).unwrap_or(PORT);   // tests; the page uses 47614
     let a2 = app.clone();
-    serve(port, move || displays(&app), move |st| banner(&a2, st), true, std::sync::Arc::new(verify_with_console)).is_some()
+    let a3 = app.clone();
+    let hands = crate::hands::Hands::new(crate::hands::program(), move |l| crate::hands::badge(&a3, l));
+    tauri::Manager::manage(&app, hands.clone());
+    serve(port, move || displays(&app), move |st| banner(&a2, st), true, std::sync::Arc::new(verify_with_console), hands).is_some()
 }
 
 /// What the page says about control (POST /state): on, who, until (ISO), the shared screen's capture size.
@@ -363,7 +366,7 @@ pub struct CtlState {
     pub mode: &'static str,
 }
 
-/// The on-screen warning (Kabil 17 Nov: "the screen is under the crew's control: visible, as a warning"): a red banner window at the
+/// The on-screen warning: a red banner window at the
 /// top of the shared screen, above every window, that clicks pass through; it goes when control ends (or 15 s after its end time).
 pub fn state_of(v: &Value) -> Option<CtlState> {
     if v.get("on") != Some(&Value::Bool(true)) {
@@ -385,7 +388,7 @@ const BANNER: &str = "crew-control";
 const BANNER_W: f64 = 640.0;
 const BANNER_H: f64 = 44.0;
 
-/// Kabil 17 Nov: "the control message on all the screens of the connected PC, not only the one the app is open on": one banner per
+/// The message is on all the screens of the connected computer, not only the one the app is open on: one banner per
 /// connected display (labels crew-control-0, -1, ...), each at the top centre of its own screen.
 fn close_banners(a: &AppHandle) {
     use tauri::Manager;
@@ -482,7 +485,7 @@ fn phase_name(p: Phase) -> &'static str {
 /// (the app; tests pass false so nothing on the developer's computer is ever blocked). Returns the input guard, None when the port
 /// is taken.
 pub fn serve(port: u16, screens: impl Fn() -> Vec<Display> + Send + 'static, on_state: impl Fn(Option<CtlState>) + Send + Sync + 'static,
-             native: bool, verify: Verifier) -> Option<&'static ig::Guard> {
+             native: bool, verify: Verifier, hands: std::sync::Arc<crate::hands::Hands>) -> Option<&'static ig::Guard> {
     let server = match tiny_http::Server::http(("127.0.0.1", port)) {
         Ok(s) => s,
         Err(_) => return None,
@@ -572,6 +575,29 @@ pub fn serve(port: u16, screens: impl Fn() -> Vec<Display> + Send + 'static, on_
                     let s = ig.snap();
                     respond(req, 200, json!({"ok": 1, "accessibility": t, "displays": screens().len(), "v": 1, "os": os, "app": 1,
                                              "modes": 2, "mode": phase_name(ig::phase(&s, ig::now_ms())), "stopped": s.on && s.stopped}), Some(&o), false);
+                }
+                // side by side (hands.rs): the open apps and what macOS allows; start on a grant; stop
+                (tiny_http::Method::Get, "/hands" | "/hands/ask") => {
+                    // on its own thread: it starts a program, and Stop and Give control must not wait for that
+                    let hands = hands.clone();
+                    std::thread::spawn(move || respond(req, 200, hands.status(path.ends_with("ask")), Some(&o), false));
+                }
+                (tiny_http::Method::Get, "/hands/on") => respond(req, 200, hands.brief(), Some(&o), false),
+                (tiny_http::Method::Post, "/hands/start") => {
+                    let mut body = String::new();
+                    let _ = req.as_reader().take(BODY_MAX as u64).read_to_string(&mut body);
+                    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let pass = v["pass"].as_str().unwrap_or("").to_string();
+                    let at: String = v["at"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(8).collect();
+                    let hands = hands.clone();
+                    std::thread::spawn(move || {
+                        let r = if pass_shape(&pass) { hands.start(crate::hands::crew_at(&o, &pass), crate::hands::Setup { apps: crate::hands::apps_of(&v["apps"]), strong: v["strong"] == json!(true), all: v["all"] == json!(true), quiet: v["quiet"] == json!(true), at }) } else { Err("pass".into()) };
+                        respond(req, 200, match r { Ok(()) => json!({"ok": true}), Err(why) => json!({"ok": false, "why": why}) }, Some(&o), false);
+                    });
+                }
+                (tiny_http::Method::Post, "/hands/stop") => {
+                    hands.end("stopped");
+                    respond(req, 200, json!({"ok": true}), Some(&o), false);
                 }
                 (tiny_http::Method::Post, "/state") => {
                     let mut body = String::new();
@@ -769,9 +795,9 @@ mod tests {
         let port = 47_690;
         let seen = std::sync::Arc::new(Mutex::new(Vec::<Option<CtlState>>::new()));
         let s2 = seen.clone();
-        let g = serve(port, || vec![Display { x: 0.0, y: 0.0, w: 100.0, h: 100.0, pw: 100, ph: 100, main: true }], move |st| s2.lock().unwrap().push(st), false, fake());
+        let g = serve(port, || vec![Display { x: 0.0, y: 0.0, w: 100.0, h: 100.0, pw: 100, ph: 100, main: true }], move |st| s2.lock().unwrap().push(st), false, fake(), crate::hands::Hands::new(None, |_| {}));
         assert!(g.is_some());
-        assert!(serve(port, Vec::new, |_| {}, false, fake()).is_none(), "a taken port is left to whoever has it (the separate helper)");
+        assert!(serve(port, Vec::new, |_| {}, false, fake(), crate::hands::Hands::new(None, |_| {})).is_none(), "a taken port is left to whoever has it (the separate helper)");
         let (c, _, b) = http(port, "GET", "/health", "https://crew.valnivo.eu", "");
         assert_eq!(c, 200);
         assert!(b.contains("\"app\":1") && b.contains("\"displays\":1"), "{b}");
@@ -806,7 +832,7 @@ mod tests {
         let port = 47_691;
         let seen = std::sync::Arc::new(Mutex::new(Vec::<Option<CtlState>>::new()));
         let s2 = seen.clone();
-        let g = serve(port, || vec![Display { x: 0.0, y: 0.0, w: 100.0, h: 100.0, pw: 100, ph: 100, main: true }], move |st| s2.lock().unwrap().push(st), false, fake()).unwrap();
+        let g = serve(port, || vec![Display { x: 0.0, y: 0.0, w: 100.0, h: 100.0, pw: 100, ph: 100, main: true }], move |st| s2.lock().unwrap().push(st), false, fake(), crate::hands::Hands::new(None, |_| {})).unwrap();
         let c = "https://crew.valnivo.eu";
         // an old page (no handsOff): yield only
         let (sc, _, sb) = http(port, "POST", "/state", c, &format!("{{\"on\":true,\"agent\":\"a\",\"until\":\"2099-01-01T00:00:00Z\",\"pass\":\"{GOOD}\"}}"));

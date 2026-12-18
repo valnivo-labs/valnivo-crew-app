@@ -1,7 +1,7 @@
 //! Caption colors for the Windows shell. The Desktop Window Manager call lives in `main.rs` and
 //! builds only on Windows. This library is the plan those calls follow, so it can be tested here.
 
-/// Kabil 8 Dec: the window frame follows the theme picked in Crew (light or dark), not a fixed dark one.
+/// the window frame follows the theme picked in Crew (light or dark), not a fixed dark one.
 /// The page says which theme it shows; only these two words are accepted, and the last one is kept for the next start.
 pub mod look {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

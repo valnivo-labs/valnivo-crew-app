@@ -115,6 +115,19 @@ fn entry(dir: &Path, name: &str) -> R<(String, PathBuf, bool, bool)> {
     }
     Ok((n, p, !link && m.is_dir(), link))
 }
+/// Which file this really is: its disk, its number there, its size and when it was written. Another file with the same name has another one.
+fn mark(p: &Path) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::*;
+    unsafe {
+        let f = wide(&p.to_string_lossy());
+        let h = CreateFileW(PCWSTR(f.as_ptr()), FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None).ok()?;
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        let r = GetFileInformationByHandle(h, &mut i);
+        let _ = CloseHandle(h);
+        r.ok()?;
+        Some(format!("{}:{}:{}:{}:{}:{}:{}", i.dwVolumeSerialNumber, i.nFileIndexHigh, i.nFileIndexLow, i.nFileSizeHigh, i.nFileSizeLow, i.ftLastWriteTime.dwHighDateTime, i.ftLastWriteTime.dwLowDateTime))
+    }
+}
 enum Do {
     Rename(String),
     Move(PathBuf),
@@ -174,6 +187,7 @@ impl Hands {
             return no("give the name of one file or folder, not a path");
         }
         let ask = |words: String, must: bool, always: bool| Ask { words, must, always, whole: true, ..Default::default() };
+        let here = dir.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| short(&dir));
         let safe = |p: &Path| protected(&p.to_string_lossy());
         let there = |p: &Path| std::fs::symlink_metadata(p).is_ok();
         if act == "folder" {
@@ -188,10 +202,12 @@ impl Hands {
             return if p.is_dir() { Ok(json!({"note": format!("made the folder {}", clip(name, 80))})) } else { no("the folder is not there: look again") };
         }
         let (n, p, is_dir, link) = entry(&dir, name)?;
+        let mark = mark(&p).ok_or("that item cannot be read: look again")?;
+        let ask = |words: String, must: bool, always: bool| Ask { mark: mark.clone(), ..ask(words, must, always) };
         let ext = n.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
         match act {
             "open" if is_dir => {
-                if let Some(h) = self.gate(a, key, app, None, ask(format!("open the folder {n}"), false, false))? {
+                if let Some(h) = self.gate(a, key, app, None, ask(format!("open the folder {n} in the folder \"{here}\""), false, false))? {
                     return Ok(h);
                 }
                 unsafe {
@@ -227,7 +243,7 @@ impl Hands {
                 let Some(with) = by.iter().find(|id| fits(id)).filter(|_| !by.iter().any(|id| never(id) || settings(id))).cloned() else {
                     return no(&format!("it opens in {}, which the person did not choose", by.last().map(|x| called(x)).unwrap_or("a program that is not known".into())));
                 };
-                let words = if program { format!("start the program {n}") } else { format!("open {n} in {}", called(&with)) };
+                let words = if program { format!("start the program {n} from the folder \"{here}\"") } else { format!("open {n} from the folder \"{here}\" in {}", called(&with)) };
                 if let Some(h) = self.gate(a, key, app, None, ask(words, false, program || !document(&n)))? {
                     return Ok(h);
                 }
@@ -245,7 +261,7 @@ impl Hands {
                     return no(&format!("there is already something called {}", clip(&to, 80)));
                 }
                 let kind = |x: &str| x.rsplit_once('.').map(|y| y.1.to_lowercase()).unwrap_or_default();
-                if let Some(h) = self.gate(a, key, app, None, ask(format!("rename {n} to {to}"), false, safe(&p) || safe(&q) || !is_dir && kind(&to) != ext && !document(&to)))? {
+                if let Some(h) = self.gate(a, key, app, None, ask(format!("rename {n} to {to} in the folder \"{here}\""), false, safe(&p) || safe(&q) || !is_dir && kind(&to) != ext && !document(&to)))? {
                     return Ok(h);
                 }
                 work(&p, Do::Rename(to.clone()))?;
@@ -257,7 +273,7 @@ impl Hands {
                 if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) != 3 || SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut q).is_err() } {
                     return no("that disk has no Recycle Bin: it would be gone for good, so only the person does it");
                 }
-                if let Some(h) = self.gate(a, key, app, None, ask(format!("move {n} to the bin"), true, safe(&p)))? {
+                if let Some(h) = self.gate(a, key, app, None, ask(format!("move {n} to the bin, from the folder \"{here}\""), true, safe(&p)))? {
                     return Ok(h);
                 }
                 work(&p, Do::Bin)?;
@@ -288,7 +304,7 @@ impl Hands {
                 if there(&q) {
                     return no(&format!("there is already something called {} there: nothing is overwritten", clip(&n, 80)));
                 }
-                if let Some(h) = self.gate(a, key, app, None, ask(format!("{act} {n} to {}", short(&goal)), false, safe(&q) || act == "move" && safe(&p)))? {
+                if let Some(h) = self.gate(a, key, app, None, ask(format!("{act} {n} from the folder \"{here}\" to {}", short(&goal)), false, safe(&q) || act == "move" && safe(&p)))? {
                     return Ok(h);
                 }
                 work(&p, if act == "move" { Do::Move(goal) } else { Do::Copy(goal) })?;

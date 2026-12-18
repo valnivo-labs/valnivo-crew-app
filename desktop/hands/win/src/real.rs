@@ -173,7 +173,7 @@ pub fn begin(w: HWND, seconds: u64) -> R<()> {
         }
         unsafe {
             if i == 2 && desktop_free() {
-                raw(&[key(0xE8, 0, KEYBD_EVENT_FLAGS(0)), key(0xE8, 0, KEYEVENTF_KEYUP)]); // a key that means nothing: Windows then lets this program choose the front
+                nudge();
             }
             let f = front();
             let (me, now) = (GetCurrentThreadId(), thread_of(f));
@@ -214,6 +214,10 @@ pub fn begin(w: HWND, seconds: u64) -> R<()> {
     if on(w.0 as isize) { Ok(()) } else { no(GONE) }
 }
 
+/// A key that means nothing: after it Windows lets this program choose the front.
+pub fn nudge() {
+    raw(&[key(0xE8, 0, KEYBD_EVENT_FLAGS(0)), key(0xE8, 0, KEYEVENTF_KEYUP)]);
+}
 fn raw(l: &[INPUT]) -> bool {
     SENT.store(ms(), SeqCst);
     unsafe { SendInput(l, size_of::<INPUT>() as i32) as usize == l.len() }

@@ -1,7 +1,7 @@
 # Build Valnivo Crew for macOS (one universal app for Apple silicon and Intel) and Windows (installer),
 # plus the signed updater files (macOS .app.tar.gz, Windows setup exe, and latest.json).
 # Runs by hand (Actions -> Desktop apps -> Run workflow) or on a tag desktop-v*.
-# The updater signing key is a secret of this repository and is optional (Kabil 2026-11-16: "no need for the signing keys for now").
+# The updater signing key is a secret of this repository and is optional.
 # With it: signed updater files and latest.json, so the app offers the update in Settings. Without it: the installers are built with
 # the updater files switched off and released without latest.json, so nothing unsigned is ever offered as an update; people install
 # that version by hand from the release page.
@@ -111,7 +111,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
           echo "note=$NOTE" >> "$GITHUB_OUTPUT"
-      # Kabil 8 Dec: the README promised a build provenance attestation for every released file, but no step made one.
+      # the README promised a build provenance attestation for every released file, but no step made one.
       # This signs each file in dist/ (installers, updater files, fixed-name copies, latest.json) before it is published.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

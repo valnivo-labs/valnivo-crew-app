@@ -49,7 +49,7 @@ pub fn settings_place(id: &str) -> Place {
     let x: String = rest.chars().filter(|c| c.is_alphanumeric()).collect();
     let x = x.strip_prefix("pcsystem").unwrap_or(&x);
     // wherever it stands in the id
-    if ["account", "signin", "logon", "privacy", "security", "defender", "permission", "password", "passkey", "family", "workplace", "workaccess", "otherusers", "otherpeople", "developer", "remote", "recovery", "reset", "update", "insider", "startupapp", "startuptask", "optional", "backup", "findmydevice", "clipboard", "activation", "bitlocker", "encryption", "administrator", "hello"].iter().any(|w| x.contains(w)) || x.starts_with("startup") {
+    if ["account", "signin", "logon", "privacy", "security", "defender", "permission", "password", "passkey", "family", "workplace", "workaccess", "otherusers", "otherpeople", "developer", "remote", "recovery", "reset", "update", "insider", "startupapp", "startuptask", "optional", "backup", "findmydevice", "clipboard", "activation", "bitlocker", "encryption", "administrator", "hello", "backgroundapp", "powershell"].iter().any(|w| x.contains(w)) || x.starts_with("startup") {
         return Place::Closed;
     }
     if way {
@@ -59,17 +59,45 @@ pub fn settings_place(id: &str) -> Place {
             }
         }
     }
-    const PAGES: &[(&str, &str)] = &[
-        ("display", "display"), ("nightlight", "display"), ("sound", "sound"), ("audio", "sound"), ("volume", "sound"), ("notification", "notifications"), ("quiethours", "focus"), ("quietmoments", "focus"), ("focus", "focus"),
-        ("power", "power"), ("battery", "power"), ("energysaver", "power"), ("storage", "storage"), ("multitasking", "multitasking"),
-        ("bluetooth", "bluetooth"), ("devicesbluetooth", "bluetooth"), ("printer", "printers"), ("devicesprinter", "printers"), ("mouse", "mouse"), ("devicesmouse", "mouse"), ("inputmouse", "mouse"), ("touchpad", "touchpad"), ("devicestouchpad", "touchpad"), ("inputtouchpad", "touchpad"),
-        ("typing", "typing"), ("devicestyping", "typing"), ("inputtyping", "typing"), ("keyboard", "typing"), ("devicekeyboard", "typing"),
-        ("networkstatus", "network status"), ("wifi", "wifi"), ("networkwifi", "wifi"), ("ethernet", "ethernet"), ("networkethernet", "ethernet"), ("vpn", "vpn"), ("networkvpn", "vpn"),
-        ("personaliz", "personalization"), ("background", "personalization"), ("colors", "personalization"), ("themes", "personalization"), ("lockscreen", "personalization"), ("taskbar", "taskbar"), ("desktoptaskbar", "taskbar"), ("start", "start"), ("fonts", "fonts"),
-        ("datetime", "date and time"), ("dateandtime", "date and time"), ("timedate", "date and time"), ("language", "language"), ("timelanguage", "language"), ("region", "region"), ("timeregion", "region"),
-        ("accessibility", "accessibility"), ("easeofaccess", "accessibility"), ("gaming", "gaming"), ("gamebar", "gaming"), ("gamemode", "gaming"), ("defaultapps", "default apps"), ("appsdefault", "default apps"), ("appdefault", "default apps"), ("about", "about"),
+    // whole names only: "powershell" is not "power"
+    const PAGES: &[(&str, &[&str])] = &[
+        ("display", &["display", "displayadvanced", "advanceddisplay", "displaygraphics", "nightlight", "displaynightlight", "bluelight"]),
+        ("sound", &["sound", "sounds", "audio", "volume", "volumemixer", "appvolume", "soundproperties"]),
+        ("notifications", &["notifications", "notification", "notificationsandactions"]),
+        ("focus", &["focus", "focusassist", "quiethours", "quietmoments", "focussessions"]),
+        ("power", &["power", "powersleep", "powerandsleep", "powerandbattery", "powerbattery", "battery", "batterysaver", "energysaver", "energyrecommendations"]),
+        ("storage", &["storage", "storagesense", "storagepolicies", "storagerecommendations"]),
+        ("multitasking", &["multitasking"]),
+        ("bluetooth", &["bluetooth", "devicesbluetooth", "devicebluetooth"]),
+        ("printers", &["printers", "printer", "printersandscanners", "devicesprinters"]),
+        ("mouse", &["mouse", "devicesmouse", "inputmouse", "mousetouchpad"]),
+        ("touchpad", &["touchpad", "devicestouchpad", "inputtouchpad"]),
+        ("typing", &["typing", "devicestyping", "inputtyping", "keyboard", "devicekeyboard", "devicestypinghwkbtextsuggestions"]),
+        ("network status", &["networkstatus"]), ("wifi", &["wifi", "networkwifi", "wifisettings"]), ("ethernet", &["ethernet", "networkethernet"]), ("vpn", &["vpn", "networkvpn"]),
+        ("personalization", &["personalization", "personalize", "personalizationbackground", "personalizebackground", "background", "personalizationcolors", "personalizecolor", "personalizecolors", "colors", "personalizationthemes", "personalizethemes", "themes", "personalizationlockscreen", "personalizelockscreen", "lockscreen", "personalizationtextinput", "personalizationdynamiclighting", "dynamiclighting"]),
+        ("taskbar", &["taskbar", "desktoptaskbar", "personalizationtaskbar"]), ("start", &["start", "startmenu", "personalizationstart", "personalizestart"]), ("fonts", &["fonts", "personalizationfonts"]),
+        ("date and time", &["datetime", "dateandtime", "timedatetime", "timedateandtime"]), ("language", &["language", "languageandregion", "timelanguageregion", "timeregionlanguage", "regionlanguage"]), ("region", &["region", "timeregion", "regionformatting"]),
+        ("accessibility", &["accessibility", "easeofaccess", "easeofaccessdisplay", "easeofaccessmousepointer", "easeofaccesscursor", "easeofaccesstextcursor", "easeofaccessmagnifier", "easeofaccesscolorfilter", "easeofaccesshighcontrast", "easeofaccessnarrator", "easeofaccessaudio", "easeofaccessclosedcaptioning", "easeofaccesskeyboard", "easeofaccessmouse", "easeofaccessvisualeffects", "accessibilitytextsize", "accessibilityvisualeffects"]),
+        ("gaming", &["gaming", "gamebar", "gaminggamebar", "gamemode", "gaminggamemode", "gamingcaptures"]), ("default apps", &["defaultapps", "appsdefaults", "appsdefaultapps", "defaultappssettings"]), ("about", &["about"]),
     ];
-    PAGES.iter().find(|(n, _)| x.starts_with(n)).map_or(Place::Unknown, |x| Place::Page(x.1))
+    let page = |x: &str| PAGES.iter().find(|p| p.1.contains(&x)).map(|p| Place::Page(p.0));
+    if way {
+        return page(x).unwrap_or(Place::Unknown);
+    }
+    // a control: its id starts with the page, in one part or in two
+    let parts: Vec<String> = rest.split('_').map(|p| p.chars().filter(|c| c.is_alphanumeric()).collect()).collect();
+    let one = parts[0].strip_prefix("pcsystem").filter(|x| !x.is_empty()).unwrap_or(&parts[0]).to_string();
+    page(&one).or_else(|| page(&format!("{one}{}", parts.get(1)?))).unwrap_or(Place::Unknown)
+}
+/// What makes a step this step and no other, its item's number too: two items can have the same name. A yes counts for one step only.
+pub fn step_of(a: &serde_json::Value) -> serde_json::Value {
+    let mut s = a.clone();
+    if let Some(o) = s.as_object_mut() {
+        for k in ["yes", "ask", "risk", "window", "what", "id"] {
+            o.remove(k);
+        }
+    }
+    s
 }
 pub const SETTINGS_CLOSED: &str = "settings:closed";
 /// The page the Settings app shows. `chosen`: the ids of the chosen lines of its list; `there`: the ids of everything beside that list.
@@ -87,7 +115,8 @@ pub fn settings_page(chosen: &[String], there: &[String]) -> String {
         }
     }
     match settings_place(one) {
-        Place::Page(n) => format!("settings:{}", page.unwrap_or(n)),
+        // the list alone is not enough: the page beside it may be another one, or not be there yet
+        Place::Page(_) => page.map_or(closed, |p| format!("settings:{p}")),
         Place::Group(n) => match page { Some(p) => format!("settings:{p}"), None if ways >= 3 => format!("settings:{n}"), None => closed },
         _ => closed,
     }
@@ -564,16 +593,24 @@ mod tests {
         assert!(settings(app) && strong(app) && !never(app) && strong(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"));
         for a in [r"C:\Windows\System32\SystemSettingsAdminFlows.exe", r"C:\Windows\System32\SystemSettingsBroker.exe", r"C:\Windows\System32\control.exe", r"C:\Windows\System32\gpedit.exe", "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI"] { assert!(never(a) && !settings(a), "{a}"); }
         for (id, p) in [("SettingsPageDisplay", "display"), ("SettingsPagePCSystemBluetooth", "bluetooth"), ("SystemSettings_Display_BlueLight_ToggleSwitch", "display"), ("SystemSettings_Personalize_Color_ColorPrevalence_ToggleSwitch", "personalization"), ("SettingsPageStart", "start"), ("SettingsPageAppsDefaults", "default apps")] { assert_eq!(settings_place(id), Place::Page(p), "{id}"); }
-        for id in ["SettingsPageAccountsSignInOptions", "SettingsPageGroupPrivacy", "SettingsGroupAccounts", "SystemSettings_Privacy_LocationEnabled_ToggleSwitch", "SettingsPageStartupApps", "SettingsPageRemoteDesktop", "SettingsPageDeveloperMode", "SettingsPageWindowsUpdate", "SettingsPageRecovery", "SettingsPageClipboard", "SettingsPageOptionalFeatures", "SettingsPageBackup", "SettingsPageFindMyDevice", "SystemSettings_Display_PrivacyScreen_ToggleSwitch"] { assert_eq!(settings_place(id), Place::Closed, "{id}"); }
-        for id in ["", "Display", "SettingsPageNew", "SettingsPageNetworkProxy", "SystemSettings_Something", "SettingsPageAppsFeatures"] { assert_eq!(settings_place(id), Place::Unknown, "{id}"); }
+        for id in ["SettingsPageAccountsSignInOptions", "SettingsPageGroupPrivacy", "SettingsGroupAccounts", "SystemSettings_Privacy_LocationEnabled_ToggleSwitch", "SettingsPageStartupApps", "SettingsPageRemoteDesktop", "SettingsPageDeveloperMode", "SettingsPageWindowsUpdate", "SettingsPageRecovery", "SettingsPageClipboard", "SettingsPageOptionalFeatures", "SettingsPageBackup", "SettingsPageFindMyDevice", "SystemSettings_Display_PrivacyScreen_ToggleSwitch", "SettingsPageBackgroundApps", "SystemSettings_BackgroundApps_X", "SystemSettings_PowerShell_X", "SettingsPagePowerShell"] { assert_eq!(settings_place(id), Place::Closed, "{id}"); }
+        for id in ["SettingsPageStartNew", "SystemSettings_Displays_X", "SystemSettings_", "", "Display", "SettingsPageNew", "SettingsPageNetworkProxy", "SystemSettings_Something", "SettingsPageAppsFeatures"] { assert_eq!(settings_place(id), Place::Unknown, "{id}"); }
         let page = |c: &[&str], t: &[&str]| settings_page(&c.iter().map(|x| x.to_string()).collect::<Vec<_>>(), &t.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert_eq!(page(&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "Other"]), "settings:display");
-        assert_eq!(page(&["SettingsPageDisplay"], &[]), "settings:display");
+        assert_eq!(page(&["SettingsPageDisplay"], &["SystemSettings_Input_Mouse_Speed"]), "settings:mouse");
         assert_eq!(page(&["SettingsPageGroupSystem"], &["SettingsPageDisplay", "SettingsPageSound", "SettingsPageStorageSense", "SettingsPageRecovery"]), "settings:system");
         for (c, t) in [(&[][..], &["SystemSettings_Display_X"][..]), (&["SettingsPageDisplay", "SettingsPageSound"], &[]), (&["SettingsPageGroupAccounts"], &["SystemSettings_Display_X"]), (&["SettingsPageGroupSystem"], &[]), (&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "SystemSettings_Developer_Mode"]),
-            (&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "SystemSettings_NotKnown"]), (&["SettingsPageHome"], &["SystemSettings_Display_X"]), (&["SettingsPageGroupSystem"], &["SettingsPageAbout"])] { assert_eq!(page(c, t), SETTINGS_CLOSED, "{c:?} {t:?}"); }
+            (&["SettingsPageGroupSystem"], &["SystemSettings_Display_X", "SystemSettings_NotKnown"]), (&["SettingsPageHome"], &["SystemSettings_Display_X"]), (&["SettingsPageGroupSystem"], &["SettingsPageAbout"]), (&["SettingsPageDisplay"], &[]), (&["SettingsPageDisplay"], &["Other", "SettingsPageSound"])] { assert_eq!(page(c, t), SETTINGS_CLOSED, "{c:?} {t:?}"); }
         for n in ["a.ps1xml", "x.MSC", "x.cpl", "x.reg", "ms-settings:privacy", "x.settingcontent-ms"] { assert!(changes_computer(n), "{n}"); }
         assert!(!changes_computer("a.txt") && !changes_computer(r"C:\Windows\notepad.exe") && !changes_computer(app));
+    }
+    #[test]
+    fn a_yes_is_for_one_step() {
+        let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let first = step_of(&v(r#"{"kind":"press","ref":3,"window":"w1","risk":"x"}"#));
+        assert_eq!(first, step_of(&v(r#"{"kind":"press","ref":3,"yes":"Send","ask":true,"window":"w1","risk":"x"}"#)));
+        for o in [r#"{"kind":"press","ref":4}"#, r#"{"kind":"press","ref":3,"pick":"Never"}"#, r#"{"kind":"press","ref":3,"button":"right"}"#, r#"{"kind":"press","ref":3,"double":true}"#, r#"{"kind":"key","ref":3,"key":"return"}"#] { assert_ne!(first, step_of(&v(o)), "{o}"); }
+        assert_ne!(step_of(&v(r#"{"kind":"file","act":"bin","name":"a"}"#)), step_of(&v(r#"{"kind":"file","act":"bin","name":"b"}"#)));
     }
     #[test]
     fn what_was_typed() {

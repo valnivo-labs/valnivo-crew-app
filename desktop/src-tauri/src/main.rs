@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod hands;
 mod signin;
 mod input_guard;
 mod vnb;
@@ -14,7 +15,7 @@ use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use valnivo_console::look::{Look, PAGE_SCRIPT};
 use tauri_plugin_opener::OpenerExt;
 
-const HOME: &str = "https://crew.valnivo.eu/";   // Kabil 17 Nov: the crew app moved here. 4 Dec: "/" is the app signed in, the public site signed out
+const HOME: &str = "https://crew.valnivo.eu/";   // the crew app moved here. 4 Dec: "/" is the app signed in, the public site signed out
 
 /// Pages that stay in the app window: the Console itself and Valnivo's own hosts (the shared desktop view); local schemes
 /// the page uses for downloads and previews.
@@ -27,13 +28,13 @@ fn stays_inside(url: &Url) -> bool {
 }
 
 /// The paths of the control service the page may reach through the app (= the routes in control.rs serve).
-const HELPER_PATHS: [&str; 3] = ["/health", "/state", "/act"];
+const HELPER_PATHS: [&str; 8] = ["/health", "/state", "/act", "/hands", "/hands/ask", "/hands/on", "/hands/start", "/hands/stop"];
 
-/// Kabil 17 Nov: on macOS the app's web engine (WebKit) blocks an https page from calling http://127.0.0.1 (mixed content), so Give
+/// on macOS the app's web engine (WebKit) blocks an https page from calling http://127.0.0.1 (mixed content), so Give
 /// control never reached the built-in helper. Inside the app the page hands the call to the app instead; the app forwards it to its
 /// own control service on loopback, unchanged, with the window's real origin (taken from the window, never from the page), so the
 /// service applies exactly the same checks (origin, the grant's pass, the action rules) as for a browser.
-/// Async on purpose (Kabil 18 Nov, "Give control still has an error"): a sync command runs on the main thread, which is also the thread
+/// Async on purpose: a sync command runs on the main thread, which is also the thread
 /// macOS needs for the helper's mouse and keyboard input, so an /act forwarded from the main thread waited on itself. The blocking HTTP
 /// call runs on a worker thread instead.
 #[tauri::command]
@@ -59,8 +60,8 @@ fn forward(origin: &str, path: &str, body: Option<String>) -> Result<(u16, Strin
     }
 }
 
-/// Kabil 28 Nov (meeting 30): a meeting's call (Jitsi) does not hold inside the app's web view (WebKit): it reloaded every 20 s and
-/// left Kabil muted. The meeting page asks the app to open that meeting in the normal browser instead. Only a meeting number goes
+/// a meeting's call (Jitsi) does not hold inside the app's web view (WebKit): it reloaded every 20 s and
+/// left people muted. The meeting page asks the app to open that meeting in the normal browser instead. Only a meeting number goes
 /// in, only Valnivo Crew's own page may ask, and only the meeting page's address on crew.valnivo.eu comes out: never any other URL.
 #[tauri::command]
 fn open_meeting(app: tauri::AppHandle, window: tauri::WebviewWindow, id: u64) -> Result<(), String> {
@@ -75,7 +76,7 @@ fn meeting_url(id: u64) -> Option<String> {
     (1..=1_000_000_000).contains(&id).then(|| format!("https://crew.valnivo.eu/#/console/meet/{id}"))
 }
 
-/// Kabil 8 Dec: the title bar follows the theme picked in Crew. The page (PAGE_SCRIPT) says "light" or "dark"; the app sets the
+/// the title bar follows the theme picked in Crew. The page (PAGE_SCRIPT) says "light" or "dark"; the app sets the
 /// window frame and background to match and keeps the word for the next start, so the frame opens in the right colour.
 /// Only Valnivo Crew's own site may ask; nothing but those two words goes in.
 #[tauri::command]
@@ -131,15 +132,17 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
-        // Kabil 4 Dec: valnivo-crew:// links from the browser sign-in (src/signin.rs); after single_instance, which forwards them
+        // valnivo-crew:// links from the browser sign-in (src/signin.rs); after single_instance, which forwards them
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_window_state::Builder::default()
+            // the small windows over the desktop (side by side, Give control): the plugin would bring each new one to the front, into the person's typing
+            .with_filter(|label| !label.starts_with("crew-hands") && !label.starts_with("crew-control")).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            // Kabil 17 Nov: Give control is built into the app (control.rs); the separate helper stays the fallback for a browser
+            // Give control is built into the app (control.rs); the separate helper stays the fallback for a browser
             let _ = control::start(app.handle().clone());
             // card 1071: Network access built into the app (vnb.rs): reconnects when the person had it on
             vnb::init(app.handle());

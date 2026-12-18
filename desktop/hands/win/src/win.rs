@@ -42,6 +42,7 @@ const UNREAD: &str = "the page in that window cannot be read: a browser does not
 const SLOW: &str = "that app answers too slowly right now: nothing was done. Try again in a moment";
 const LOCKED: &str = "the computer is locked, or Windows itself is asking something: nothing is done until the person has answered";
 const CLOSED: &str = "that page of the settings is closed to agents (accounts, sign-in, privacy and security, update and recovery, and every page that is not known): the person does that";
+const OTHER: &str = "the person was asked about another step: do this one again";
 const PKEY_LINK_TARGET: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25), pid: 2 }; // System.Link.TargetParsingPath
 
 fn no<T>(s: &str) -> R<T> {
@@ -63,7 +64,7 @@ fn ms() -> u64 {
 /// Remembers when a mouse button or a window-switching key was last down: then a change of window is the person's. It looks at no other key.
 fn watch_person() {
     std::thread::spawn(|| loop {
-        let down = [VK_LBUTTON, VK_RBUTTON, VK_RETURN, VK_TAB, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8001 != 0);
+        let down = [VK_LBUTTON, VK_RBUTTON, VK_RETURN, VK_TAB, VK_MENU, VK_LWIN, VK_RWIN, VK_APPS, VK_F10].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8001 != 0);
         if down && !real::busy() {
             LAST.store(ms(), Ordering::Relaxed);
         }
@@ -87,7 +88,13 @@ fn pid_of(w: HWND) -> u32 {
 /// The person's window back in front. Windows lets a background program do that only together with the thread that has the front now.
 fn give_back(w: HWND) {
     let (began, took) = (ms(), front());
-    for _ in 0..8 {
+    unsafe {
+        let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE); // only a thread that can get messages can be joined with another
+    }
+    for i in 0..8 {
+        if i == 1 && desktop_free() {
+            real::nudge();
+        }
         // the person switched meanwhile, or another window is in front by now: theirs stays
         if LAST.load(Ordering::Relaxed) > began || !front().is_invalid() && pid_of(front()) != pid_of(took) || unsafe { IsHungAppWindow(took) }.as_bool() {
             return;
@@ -135,7 +142,7 @@ fn guard_front(of_it: impl Fn(HWND) -> bool + Send + 'static, back: HWND, second
                     back = f;
                 }
             }
-            nap(50);
+            nap(15);
         }
     });
 }
@@ -377,9 +384,34 @@ struct Seen {
     k: f64,
     at: (i32, i32),
     url: String,
-    asked: Option<El>,
+    asked: Option<Asked>,
     asked_real: bool, // the question came up while the agent had the real mouse
 }
+/// The question that waits: which item, the words, and the step it was about.
+struct Asked {
+    el: Option<El>,
+    label: String,
+    step: Value,
+    mark: String,
+}
+/// Kept outside, so that it outlives a worker that was given up: what the agent typed since the last Return in an editor or a cell (the question shows it),
+/// and the password fields by their id, also after "show password" made them plain.
+static TYPED: std::sync::Mutex<Option<std::collections::HashMap<isize, String>>> = std::sync::Mutex::new(None);
+static SECRETS: std::sync::Mutex<Option<HashSet<(isize, String)>>> = std::sync::Mutex::new(None);
+fn typed(key: isize) -> Option<String> {
+    TYPED.lock().unwrap().as_ref().and_then(|t| t.get(&key).cloned())
+}
+fn set_typed(key: isize, t: Option<String>) {
+    let mut l = TYPED.lock().unwrap();
+    let l = l.get_or_insert_with(Default::default);
+    match t { Some(t) => l.insert(key, t), None => l.remove(&key) };
+}
+/// What is being done right now: said when an app does not answer.
+static STAGE: std::sync::Mutex<&str> = std::sync::Mutex::new("");
+fn stage(s: &'static str) {
+    *STAGE.lock().unwrap() = s;
+}
+const ADDRESS: &str = "the address bar of a folder window also starts programs: open a folder or a file with the file step";
 /// A question for the person. must: in the normal mode; always: also when they chose not to be asked.
 #[derive(Default)]
 struct Ask {
@@ -390,6 +422,8 @@ struct Ask {
     whole: bool,
     /// the list of risky words does not count here
     calm: bool,
+    /// which file it is about
+    mark: String,
 }
 struct Hands {
     ui: IUIAutomation,
@@ -397,13 +431,10 @@ struct Hands {
     all: IUIAutomationCondition,
     walk: IUIAutomationTreeWalker,
     secret: fancy_regex::Regex,
-    /// password fields by their id, also after "show password" made them plain
-    secrets: HashSet<(isize, String)>,
     allowed: Vec<String>,
     every: bool, // every app, except the ones never touched
     plus: bool,  // also those that can run any command
     quiet: bool, // no questions, except the ones always asked
-    typed: std::collections::HashMap<isize, String>, // window of an editor -> what the agent typed since the last Return: the question shows it
     seen: std::collections::HashMap<isize, Seen>,
     stop: Instant,
 }
@@ -427,7 +458,7 @@ impl Hands {
                 cache.AddProperty(p)?;
             }
             let (all, walk) = (ui.ControlViewCondition()?, ui.ControlViewWalker()?);
-            Ok(Hands { ui, cache, all, walk, secret: fancy_regex::Regex::new(FIELD_SECRET).unwrap(), secrets: HashSet::new(), allowed: vec![], every: false, plus: false, quiet: false, typed: Default::default(), seen: Default::default(), stop: Instant::now() })
+            Ok(Hands { ui, cache, all, walk, secret: fancy_regex::Regex::new(FIELD_SECRET).unwrap(), allowed: vec![], every: false, plus: false, quiet: false, seen: Default::default(), stop: Instant::now() })
         }
     }
     /// Can it run any command? With all apps allowed also every program nobody can name.
@@ -616,6 +647,7 @@ impl Hands {
     /// Everything in the window, in its order, asked for in one go.
     fn read(&self, w: HWND) -> R<Vec<El>> {
         unsafe {
+            stage("reading the window");
             self.in_time()?;
             let root = self.ui.ElementFromHandle(w).map_err(|_| "that window cannot be read".to_string())?;
             let l = root.FindAllBuildCache(TreeScope_Descendants, &self.all, &self.cache).map_err(|_| SLOW.to_string())?;
@@ -720,6 +752,17 @@ impl Hands {
         if kind == "key" && ["tab", "shift+tab", "pageup", "pagedown"].contains(&c.as_str()) {
             return Ok(Ask { words: format!("the {c} key"), calm: true, ..Default::default() });
         }
+        if let Some(t) = t.as_ref().filter(|t| kind == "press" && self.kind(t) == UIA_ListItemControlTypeId) {
+            // an entry of an open list says nothing by itself: the setting and what is chosen now belong in the question
+            let list = unsafe { t.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentSelectionContainer()) }.ok();
+            let combo = self.combo_of(t).or_else(|| list.as_ref().and_then(|l| self.combo_of(l)));
+            let name = list.as_ref().map(|l| self.name(l)).unwrap_or_default();
+            if combo.is_none() && (name.is_empty() || self.around(t, 6).contains("popup")) {
+                return no("it cannot be told which setting that entry belongs to: press the list itself with pick");
+            }
+            let (name, now) = combo.map(|c| self.combo_says(&c)).unwrap_or((name, String::new()));
+            return Ok(Ask { words: format!("Settings, {}: {name}: choose \"{}\"{}", url.trim_start_matches("settings:"), self.words(t), if now.is_empty() { String::new() } else { format!(" (now {now})") }), always: true, whole: true, ..Default::default() });
+        }
         let now = t.as_ref().map(|t| unsafe {
             if let Ok(p) = t.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
                 match p.CurrentToggleState().map(|s| s.0) { Ok(1) => "on".into(), Ok(0) => "off".into(), _ => String::new() } // 2 = neither
@@ -775,7 +818,7 @@ impl Hands {
         if unsafe { e.CurrentIsPassword() }.is_ok_and(|b| b.as_bool()) {
             let id = unsafe { e.CurrentAutomationId() }.map(|b| b.to_string()).unwrap_or_default();
             if !id.is_empty() {
-                self.secrets.insert((w.0 as isize, id));
+                SECRETS.lock().unwrap().get_or_insert_with(Default::default).insert((w.0 as isize, id));
             }
             return true;
         }
@@ -785,7 +828,7 @@ impl Hands {
         unsafe {
             let (id, k) = (e.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default(), self.kind(e));
             e.CurrentIsPassword().is_ok_and(|b| b.as_bool())
-                || (k == UIA_EditControlTypeId || k == UIA_ComboBoxControlTypeId) && (!id.is_empty() && self.secrets.contains(&(w.0 as isize, id)) || self.secret.is_match(&self.name(e)).unwrap_or(true))
+                || (k == UIA_EditControlTypeId || k == UIA_ComboBoxControlTypeId) && (!id.is_empty() && SECRETS.lock().unwrap().as_ref().is_some_and(|s| s.contains(&(w.0 as isize, id))) || self.secret.is_match(&self.name(e)).unwrap_or(true))
         }
     }
     /// Is every part of the window behind other windows?
@@ -926,7 +969,7 @@ impl Hands {
     fn target(&self, a: &Value, key: isize, w: HWND) -> R<El> {
         let s = &self.seen[&key];
         if a.get("yes").is_some() {
-            return s.asked.clone().ok_or("look again, then do the step again".into()); // the very item they said yes to, wherever it is now
+            return match &s.asked { Some(x) if x.step == step_of(a) => x.el.clone().ok_or("look again, then do the step again".into()), Some(_) => no(OTHER), None => no("nobody is being asked about that step: do it again") }; // the very item they said yes to, wherever it is now
         }
         if let Some(n) = a["ref"].as_u64() {
             let Some(i) = (n as usize).checked_sub(1).and_then(|n| s.items.get(n)) else { return no(&format!("number {n} is not there any more: look again")) };
@@ -1129,7 +1172,7 @@ impl Hands {
             return None;
         }
         let field = |e: &El| if self.is_field(e, browser(app)) { self.now_value(e) } else { String::new() };
-        let mut l = vec![self.typed.get(&key).cloned().unwrap_or_default(), e.map(field).unwrap_or_default(), self.focused(w).map(|f| field(&f)).unwrap_or_default()];
+        let mut l = vec![typed(key).unwrap_or_default(), e.map(field).unwrap_or_default(), self.focused(w).map(|f| field(&f)).unwrap_or_default()];
         if base(app) == "excel" && excel_edits(w) {
             let bar = unsafe {
                 self.ui.ElementFromHandle(w).and_then(|r| r.FindFirst(TreeScope_Descendants, &self.ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &windows::Win32::System::Variant::VARIANT::from("FormulaBar"))?))
@@ -1168,7 +1211,6 @@ impl Hands {
         if settings(app) {
             return self.settings_ask(a, e, w, url);
         }
-        const ADDRESS: &str = "the address bar of a folder window also starts programs: open a folder or a file with the file step";
         let (files, term, web) = (base(app) == "explorer", terminal(app) || console(w), !url.is_empty());
         let strong = self.strong(app) || console(w);
         let always = |words: String| Ask { words, always: true, whole: true, ..Default::default() };
@@ -1238,7 +1280,7 @@ impl Hands {
                     return Ok(always(format!("run: {t}")));
                 }
                 if sheety(app, url) {
-                    let all = format!("{}{t}", self.typed.get(&key).map(String::as_str).filter(|_| more).unwrap_or(""));
+                    let all = format!("{}{t}", typed(key).filter(|_| more).unwrap_or_default());
                     let there = e.filter(|_| more).map(|e| format!("{}{t}", self.now_value(e))).unwrap_or_default();
                     if let Some(x) = [t.to_string(), all, there].into_iter().find(|x| reaches(x)).or_else(|| self.cell(key, w, app, url, None)) {
                         return Ok(always(format!("put this in a cell: {x}")));
@@ -1257,7 +1299,7 @@ impl Hands {
                 let c = keys_of(a);
                 let k = c.rsplit('+').next().unwrap_or("").to_string();
                 let mods = c.contains("ctrl+") || c.contains("alt+");
-                let typed = self.typed.get(&key);
+                let typed = typed(key);
                 // moving the cursor and editing in a field; a key like F5 is a command
                 let calm = moving_keys(&c) && !(term && c.starts_with("ctrl+") && k.chars().count() == 1) || field && !mods && !f_key(&k) && k != "return" || field && !strong && ["ctrl+b", "ctrl+i", "ctrl+u"].contains(&c.as_str());
                 if field && e.is_some_and(address) && !moving_keys(&c) {
@@ -1285,14 +1327,16 @@ impl Hands {
                     if !new_line {
                         q.must = true;
                         q.always = strong || files || macros(&q.words) || !field && self.starts(e, &q.words, w, app);
-                        if files {
+                        if files && field {
+                            q.words = "Return in the search box of File Explorer".into();
+                        } else if files {
                             q.words = self.with_selected(if q.words.is_empty() { "Return".into() } else { format!("Return on {}", q.words) }, w)?;
                         }
                         if q.words.is_empty() {
                             q.words = format!("Return in {}: it may send or confirm", if name.is_empty() { "that window".into() } else { clip(&name, 120) });
                         }
                         if let Some(t) = typed.filter(|_| strong) {
-                            q.words = run_words(t, &q.words);
+                            q.words = run_words(&t, &q.words);
                             q.whole = true;
                         }
                     }
@@ -1315,12 +1359,13 @@ impl Hands {
     /// Remember what the agent typed into an editor or a cell since the last Return.
     fn wrote(&mut self, key: isize, w: HWND, app: &str, url: &str, text: &str) {
         if self.strong(app) && !terminal(app) && !console(w) || sheety(app, url) {
-            self.typed.entry(key).or_default().push_str(text);
+            set_typed(key, Some(typed(key).unwrap_or_default() + text));
         }
     }
     /// The same after a key or a click.
     fn moved(&mut self, key: isize, w: HWND, app: &str, url: &str, c: &str) {
-        let old = self.typed.remove(&key).unwrap_or_default();
+        let old = typed(key).unwrap_or_default();
+        set_typed(key, None);
         let k = c.rsplit('+').next().unwrap_or("");
         let new = if terminal(app) || console(w) {
             String::new()
@@ -1334,7 +1379,7 @@ impl Hands {
             String::new()
         };
         if !new.is_empty() {
-            self.typed.insert(key, new);
+            set_typed(key, Some(new));
         }
     }
     /// The words to ask about, or None when nobody is asked.
@@ -1344,6 +1389,7 @@ impl Hands {
     }
     /// The step waits for the person (Some), or goes on: nobody is asked, or they said yes to exactly these words.
     fn gate(&mut self, a: &Value, key: isize, app: &str, e: Option<&El>, q: Ask) -> R<Option<Value>> {
+        stage("asking");
         let must = self.decide(a, &q);
         self.in_time()?;
         let w = HWND(key as *mut _);
@@ -1359,12 +1405,26 @@ impl Hands {
         }
         match (must.map(|m| clip(&m, 290)), a["yes"].as_str()) {
             (None, None) => Ok(None),
-            (Some(m), Some(y)) if m == y => Ok(None),
-            (_, Some(_)) => no("that item changed since the person was asked: look again"),
+            (m, Some(y)) => {
+                // the yes is for the one step that was asked about last in this window, and only once
+                let s = self.seen.get_mut(&key).ok_or("look at that window first")?;
+                let x = s.asked.as_ref().ok_or("nobody is being asked about that step: do it again")?;
+                if x.step != step_of(a) {
+                    return no(OTHER);
+                }
+                if m.as_deref() != Some(y) || x.label != y {
+                    return no("that item changed since the person was asked: look again");
+                }
+                if x.mark != q.mark {
+                    return no("that file was changed or replaced since the person was asked: do the step again");
+                }
+                s.asked = None;
+                Ok(None)
+            }
             (Some(m), None) => {
                 let by_real = real::on(key);
                 if let Some(s) = self.seen.get_mut(&key) {
-                    s.asked = e.cloned();
+                    s.asked = Some(Asked { el: e.cloned(), label: m.clone(), step: step_of(a), mark: q.mark });
                     s.asked_real = by_real;
                 }
                 Ok(Some(json!({"ok": false, "held": true, "label": m, "app": called(app)})))
@@ -1467,6 +1527,7 @@ impl Hands {
     }
     /// Is that item what lies at the spot, or around it, or in it?
     fn over(&self, e: &El, p: POINT, w: HWND) -> R<()> {
+        self.in_time()?;
         let live = self.under(p, w)?;
         // a button that only shows up under the mouse is another one than the one that was asked about
         let one = match (self.pressable(&live), self.pressable(e)) { (Some(a), Some(b)) => self.same(&a, &b), (None, None) => true, _ => false };
@@ -1673,15 +1734,22 @@ impl Hands {
         if let Some(h) = self.gate(a, key, app, None, Ask { words: format!("bring back the window \"{}\"", clip(&title(w), 120)), calm: true, ..Default::default() })? {
             return Ok(h);
         }
-        let f = front();
+        let (f, began) = (front(), ms());
         let it = w.0 as isize;
-        guard_front(move |x| x.0 as isize == it, f, 2);
         unsafe {
             let _ = ShowWindowAsync(w, SW_SHOWNOACTIVATE);
-            let end = Instant::now() + Duration::from_secs(3);
-            while IsIconic(w).as_bool() && Instant::now() < end {
-                nap(50);
+            // some apps take the front when they come back: the person has it back at once
+            let (end, mut open) = (Instant::now() + Duration::from_secs(3), None::<Instant>);
+            while Instant::now() < end && open.is_none_or(|o| o.elapsed() < Duration::from_millis(500)) {
+                if open.is_none() && !IsIconic(w).as_bool() {
+                    open = Some(Instant::now());
+                }
+                if front() == w && f != w && !f.is_invalid() && LAST.load(Ordering::Relaxed) < began {
+                    give_back(f);
+                }
+                nap(4);
             }
+            guard_front(move |x| x.0 as isize == it, f, 2);
             if IsIconic(w).as_bool() {
                 return no("that window did not come back: ask the person to open it");
             }
@@ -1698,6 +1766,7 @@ impl Hands {
 
     fn act(&mut self, a: &Value) -> R<Value> {
         let kind = a["kind"].as_str().unwrap_or("");
+        stage("finding the window");
         if kind == "take" && a["seconds"].as_f64().unwrap_or(0.0) < 1.0 {
             real::end();
             return Ok(json!({"real": 0}));
@@ -1714,7 +1783,7 @@ impl Hands {
             let old = self.seen.remove(&key);
             let s = match old {
                 Some(s) if s.url == url && (s.w, s.h) == wr => s,
-                o => Seen { items: vec![], w: wr.0, h: wr.1, k: 0.0, at: (0, 0), url, asked: None, asked_real: o.is_some_and(|s| s.asked_real) },
+                o => Seen { items: vec![], w: wr.0, h: wr.1, k: 0.0, at: (0, 0), url, asked_real: o.as_ref().is_some_and(|s| s.asked_real), asked: o.and_then(|s| s.asked) },
             };
             self.seen.insert(key, s);
         }
@@ -1756,6 +1825,7 @@ impl Hands {
         nap(180);
         // a window that came forward by itself: the person gets theirs back, and the agent is told
         let now = front();
+        self.in_time()?;
         if now != before && !before.is_invalid() && !now.is_invalid() && !person(ms() - began + 500) {
             give_back(before);
             r["note"] = json!("that step brought an app to the front; the person has their window back. Do not repeat it in the background: ask them");
@@ -1764,6 +1834,7 @@ impl Hands {
         Ok(r)
     }
     fn step(&mut self, a: &Value, kind: &str, key: isize, w: HWND, app: &str, url: &str) -> R<Value> {
+        stage("finding the item");
         let by_real = real::on(key);
         let off = |e: &El| unsafe { e.CurrentIsEnabled() }.is_ok_and(|b| !b.as_bool());
         let secret = || no("that is a password field: only the person fills it in");
@@ -1818,6 +1889,9 @@ impl Hands {
                 }
                 if right {
                     return self.own_menu(a, &e, key, w, app);
+                }
+                if a["pick"].is_string() {
+                    return self.choose(a, &e, key, w, app, url);
                 }
                 let pressable = self.pressable(&e);
                 let Some(t) = pressable.clone().or_else(|| by_real.then(|| e.clone())) else { return no("that item cannot be pressed in the background") };
@@ -1934,7 +2008,7 @@ impl Hands {
                 if self.secure(w, &e) {
                     return secret();
                 }
-                if !placed && a["yes"].is_string() && !self.seen[&key].asked.as_ref().is_some_and(|x| self.same(x, &e)) {
+                if !placed && a["yes"].is_string() && !self.seen[&key].asked.as_ref().and_then(|x| x.el.as_ref()).is_some_and(|x| self.same(x, &e)) {
                     return no("the cursor is somewhere else now: look again");
                 }
                 if [UIA_ButtonControlTypeId, UIA_HyperlinkControlTypeId, UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId, UIA_MenuItemControlTypeId].contains(&self.kind(&e)) {
@@ -1990,7 +2064,7 @@ impl Hands {
                     return Ok(h);
                 }
                 if kind == "fill" && !self.strong(app) {
-                    self.typed.remove(&key);
+                    set_typed(key, None);
                 }
                 self.in_time()?;
                 self.wrote(key, w, app, url, &text);
@@ -2011,6 +2085,22 @@ impl Hands {
                     }
                     return Ok(if self.now_value(&e) == old { json!({"note": "the window shows no change: look again"}) } else { json!({}) });
                 }
+                // the name in an open or save window: straight to its text control, by messages that end by themselves
+                if self.file_dialog(Some(&e), w).is_some() {
+                    if let Some(t) = [h].into_iter().chain(children(h)).filter(|_| h != w).find(|x| class_of(*x) == "Edit") {
+                        stage("writing in a file window");
+                        self.in_time()?;
+                        let before = control_text(t);
+                        let want = if kind == "fill" { text.clone() } else { format!("{before}{text}") };
+                        self.put(t, &text, kind == "fill");
+                        let end = Instant::now() + Duration::from_millis(900);
+                        while control_text(t) != want && Instant::now() < end {
+                            nap(60);
+                        }
+                        return if control_text(t) == want { Ok(json!({})) } else { no("that field did not take the text: look again") };
+                    }
+                }
+                stage("writing");
                 let set = unsafe { e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok().filter(|p| unsafe { p.CurrentIsReadOnly() }.is_ok_and(|b| !b.as_bool()));
                 let mut ok = false;
                 if let Some(p) = &set {
@@ -2018,6 +2108,7 @@ impl Hands {
                     ok = self.eventually(&e, &want, 900);
                 }
                 if !ok && self.now_value(&e) == old {
+                    self.in_time()?;
                     if self.put(h, &text, kind == "fill") {
                         ok = self.eventually(&e, &want, 900);
                     } else if set.is_none() {
@@ -2089,6 +2180,140 @@ impl Hands {
             _ => return no("unknown step"),
         }
         Ok(if note.is_empty() { json!({}) } else { json!({"note": note}) })
+    }
+    /// The combo box an item is, or is in.
+    fn combo_of(&self, e: &El) -> Option<El> {
+        let mut up = Some(e.clone());
+        for _ in 0..5 {
+            let u = up?;
+            if self.kind(&u) == UIA_ComboBoxControlTypeId {
+                return Some(u);
+            }
+            up = self.parent(&u);
+        }
+        None
+    }
+    /// The setting a combo box is for, and what is chosen in it now.
+    fn combo_says(&self, c: &El) -> (String, String) {
+        unsafe {
+            let name = Some(self.name(c)).filter(|n| !n.is_empty()).or_else(|| c.CurrentLabeledBy().ok().map(|l| self.name(&l)).filter(|n| !n.is_empty())).unwrap_or_else(|| "a list without a name".into());
+            let chosen = || {
+                let l = c.GetCurrentPatternAs::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId).ok()?.GetCurrentSelection().ok()?;
+                (l.Length().ok()? > 0).then(|| l.GetElement(0).ok().map(|x| self.words(&x)).unwrap_or_default())
+            };
+            let now = c.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| p.CurrentValue()).map(|b| clean(&b.to_string())).unwrap_or_default();
+            (clip(&name, 100), clip(&Some(now).filter(|n| !n.is_empty()).or_else(chosen).unwrap_or_default(), 60))
+        }
+    }
+    fn entries(&self, c: &El) -> Vec<El> {
+        unsafe {
+            self.ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &windows::Win32::System::Variant::VARIANT::from(UIA_ListItemControlTypeId.0)).and_then(|k| c.FindAll(TreeScope_Descendants, &k))
+                .map(|l| (0..l.Length().unwrap_or(0).min(500)).filter_map(|i| l.GetElement(i).ok()).collect()).unwrap_or_default()
+        }
+    }
+    /// One entry of a combo box in one step: asked about, opened, chosen, closed.
+    fn choose(&mut self, a: &Value, e: &El, key: isize, w: HWND, app: &str, url: &str) -> R<Value> {
+        let pick = clean(a["pick"].as_str().unwrap_or(""));
+        let c = self.combo_of(e).filter(|_| !pick.is_empty()).ok_or("that is no list that opens: press the item itself, or use button=right for its menu")?;
+        if !unsafe { c.CurrentIsEnabled() }.is_ok_and(|b| b.as_bool()) {
+            return no("that item is switched off right now");
+        }
+        self.refused(&pick)?;
+        if base(app) == "explorer" || self.file_dialog(Some(&c), w).is_some() && self.in_address(&c) {
+            return no(ADDRESS);
+        }
+        if (browser(app) || !url.is_empty() && !settings(app)) && !self.in_page(&c) {
+            return no("only lists in the page: the address bar and the browser's own lists are not chosen from");
+        }
+        let (name, now) = self.combo_says(&c);
+        let what = format!("{name}: choose \"{pick}\"{}", if now.is_empty() { String::new() } else { format!(" (now {now})") });
+        let q = if settings(app) {
+            if url == SETTINGS_CLOSED {
+                return no(CLOSED);
+            }
+            Ask { words: format!("Settings, {}: {what}", url.trim_start_matches("settings:")), always: true, whole: true, ..Default::default() }
+        } else if let Some(x) = self.cell(key, w, app, url, None) {
+            Ask { words: format!("finish this cell: {x} | {what}"), always: true, whole: true, ..Default::default() }
+        } else {
+            let context = self.meaning(Some(&c), w);
+            let risky = self.starts(Some(&c), &format!("{what} | {context}"), w, app) || (self.strong(app) || console(w)) && (runs(&pick) || macros(&what));
+            Ask { words: what, must: a["risk"].as_str().is_some_and(|r| hit(r, &context)), always: risky, whole: true, ..Default::default() }
+        };
+        if let Some(h) = self.gate(a, key, app, Some(&c), q)? {
+            return Ok(h);
+        }
+        stage("choosing in a list");
+        self.in_time()?;
+        let h = self.handle(&c, w);
+        if h != w && class_of(h).to_lowercase().contains("combobox") {
+            // a list of Windows itself: chosen by messages, without opening it
+            let t = wide(&pick);
+            let send = |h: HWND, m: u32, wp: usize, lp: isize| { let mut r = usize::MAX; unsafe { SendMessageTimeoutW(h, m, WPARAM(wp), LPARAM(lp), SMTO_ABORTIFHUNG, 1500, Some(&mut r)) }; r as i32 };
+            let i = send(h, CB_FINDSTRINGEXACT, usize::MAX, t.as_ptr() as isize);
+            if i < 0 {
+                return no(&format!("{} is not in that list", clip(&pick, 60)));
+            }
+            self.in_time()?;
+            if send(h, CB_SETCURSEL, i as usize, 0) != i {
+                return no("that list does not take a choice in the background: take_over can do it");
+            }
+            let (owner, id) = unsafe { (GetParent(h).unwrap_or(w), GetDlgCtrlID(h) as usize & 0xFFFF) };
+            for code in [CBN_SELENDOK, CBN_SELCHANGE] {
+                send(owner, WM_COMMAND, id | (code as usize) << 16, h.0 as isize);
+            }
+        } else {
+            let (way, known) = (unsafe { c.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) }.ok(), menu::popups(w).iter().map(|p| p.0 as isize).collect::<Vec<_>>());
+            let r = self.choose_in(&c, &pick, way.as_ref(), &known, w);
+            if let Some(x) = way.filter(|x| unsafe { x.CurrentExpandCollapseState() } == Ok(ExpandCollapseState_Expanded)) {
+                let _ = unsafe { x.Collapse() }; // it never stays open
+            }
+            r?;
+        }
+        nap(200);
+        self.moved(key, w, app, url, "click");
+        let (_, now) = self.combo_says(&c);
+        Ok(if plain(&now) == plain(&pick) { json!({}) } else { json!({"note": format!("the list does not show that choice{}: look again", if now.is_empty() { String::new() } else { format!(", it shows {now}") })}) })
+    }
+    fn choose_in(&self, c: &El, pick: &str, way: Option<&IUIAutomationExpandCollapsePattern>, known: &[isize], w: HWND) -> R<()> {
+        // an entry in a small window of its own, or in a layer over the page, belongs to this list when the list says so
+        let ours = |x: &El| unsafe { x.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentSelectionContainer()) }.is_ok_and(|l| self.same(&l, c)) || self.around(x, 6).contains("popup");
+        let all = || -> Vec<El> {
+            let l = self.entries(c);
+            if !l.is_empty() {
+                return l;
+            }
+            let l: Vec<El> = menu::popups(w).into_iter().filter(|p| !known.contains(&(p.0 as isize))).filter_map(|p| unsafe { self.ui.ElementFromHandle(p) }.ok()).flat_map(|p| self.entries(&p)).collect();
+            if !l.is_empty() {
+                return l;
+            }
+            self.read(w).unwrap_or_default().into_iter().filter(|e| unsafe { e.CachedControlType() } == Ok(UIA_ListItemControlTypeId) && ours(e)).collect()
+        };
+        let fits = |l: &[El]| l.iter().filter(|x| plain(&self.words(x)) == plain(pick)).cloned().collect::<Vec<_>>();
+        let mut l = self.entries(c);
+        let mut hit = fits(&l);
+        if hit.is_empty() {
+            unsafe { way.ok_or("that list does not open in the background: take_over can do it")?.Expand() }.map_err(|_| "that list does not open in the background: take_over can do it".to_string())?;
+            let end = Instant::now() + Duration::from_millis(2000);
+            while hit.is_empty() && Instant::now() < end {
+                self.in_time()?;
+                nap(80);
+                l = all();
+                hit = fits(&l);
+            }
+        }
+        let [x] = hit.as_slice() else {
+            return no(&if hit.is_empty() { format!("{} is not in that list: {}", clip(pick, 60), clip(&l.iter().map(|x| self.words(x)).collect::<Vec<_>>().join(", "), 300)) } else { format!("{} is there more than once: the person picks it", clip(pick, 60)) });
+        };
+        self.in_time()?;
+        unsafe {
+            if let Ok(p) = x.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                p.Select()
+            } else if let Ok(p) = x.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                p.Invoke()
+            } else {
+                return no("that list does not take a choice in the background: take_over can do it");
+            }
+        }.map_err(|_| "that list did not take the choice: look again".to_string())
     }
     /// A double click in the background: the app's own "open", or the click messages to a plain Windows list.
     fn open_row(&self, t: &El, w: HWND) -> R<Value> {
@@ -2170,7 +2395,7 @@ impl Hands {
             if self.secure(w, &e) {
                 return no("that is a password field: only the person fills it in");
             }
-            if !placed && a["yes"].is_string() && !closing && !self.seen[&key].asked.as_ref().is_some_and(|x| self.same(x, &e)) {
+            if !placed && a["yes"].is_string() && !closing && !self.seen[&key].asked.as_ref().and_then(|x| x.el.as_ref()).is_some_and(|x| self.same(x, &e)) {
                 return no("the cursor is somewhere else now: look again");
             }
             if k == "return" && (browser(app) || !url.is_empty()) && !self.in_page(&e) && bad_address(&self.now_value(&e)) {
@@ -2184,6 +2409,7 @@ impl Hands {
                 self.aim(&e, w)?;
             }
             self.focused(w)?;
+            self.in_time()?;
             let m: Vec<VIRTUAL_KEY> = [("ctrl+", VK_CONTROL), ("alt+", VK_MENU), ("shift+", VK_SHIFT)].into_iter().filter(|x| c.contains(x.0)).map(|x| x.1).collect();
             match (named, one) {
                 (Some(vk), _) => real::press(w, &m, vk)?,
@@ -2229,6 +2455,12 @@ impl Hands {
         Ok(json!({"note": "a key in the background does not work in every app: check the picture"}))
     }
 
+    /// What the person chose.
+    fn allow(&mut self, m: &Value) {
+        let on = |k: &str| m[k] == json!(true);
+        (self.plus, self.every, self.quiet) = (on("strong"), on("all"), on("quiet"));
+        self.allowed = m["apps"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !never(x) && (self.plus || !strong(x))).map(str::to_string).collect();
+    }
     fn answer(&mut self, m: &Value) -> R<Value> {
         self.stop = Instant::now() + Duration::from_secs(14); // the app ends this program after 18 s
         let a = &m["act"];
@@ -2237,11 +2469,9 @@ impl Hands {
             "apps" => Ok(json!({"apps": self.apps()})),
             "allow" => {
                 real::end(); // a new choice of the person: nothing of the old one goes on
-                let on = |k: &str| m[k] == json!(true);
-                (self.plus, self.every, self.quiet) = (on("strong"), on("all"), on("quiet"));
-                self.allowed = m["apps"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|x| !never(x) && (self.plus || !strong(x))).map(str::to_string).collect();
+                self.allow(m);
                 self.seen.clear();
-                self.typed.clear();
+                *TYPED.lock().unwrap() = None;
                 Ok(json!({"allowed": self.allowed.len().max(self.every as usize)}))
             }
             "act" => {
@@ -2335,6 +2565,28 @@ fn picture(w: HWND, k: f64, dark: &[RECT], wr: &RECT) -> Option<Vec<u8>> {
     }
 }
 
+/// A thread that does the steps, one after the other. `choice`: what the person allowed, when it takes over from another one.
+fn worker(choice: Option<Value>) -> (mpsc::Sender<Value>, mpsc::Receiver<Value>, u32) {
+    let ((tx, jobs), (done, rx), (told, id)) = (mpsc::channel::<Value>(), mpsc::channel::<Value>(), mpsc::channel());
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = CoEnableCallCancellation(None);
+            let _ = told.send(GetCurrentThreadId());
+        }
+        let Ok(mut h) = Hands::new() else { std::process::exit(1) };
+        if let Some(c) = choice {
+            h.allow(&c);
+        }
+        for m in jobs {
+            let r = h.answer(&m).unwrap_or_else(|why| json!({"ok": false, "why": why}));
+            if done.send(r).is_err() {
+                return; // it was given up
+            }
+        }
+    });
+    (tx, rx, id.recv().unwrap_or(0))
+}
 pub fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2342,15 +2594,30 @@ pub fn main() {
     ms();
     watch_person();
     let (tx, rx) = mpsc::channel::<Value>();
+    // no step waits for ever: a worker stuck in an app that does not answer is given up, and a new one goes on
     std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        let Ok(mut h) = Hands::new() else { std::process::exit(1) };
+        let (mut w, mut choice) = (worker(None), None::<Value>);
         for m in rx {
-            let mut r = h.answer(&m).unwrap_or_else(|why| json!({"ok": false, "why": why}));
+            if m["op"] == "allow" {
+                choice = Some(m.clone());
+            }
+            stage("starting");
+            let _ = w.0.send(m.clone());
+            let mut r = match w.1.recv_timeout(Duration::from_secs(15)) {
+                Ok(r) => r,
+                Err(_) => {
+                    let why = format!("that app does not answer (while {}): the step was given up. Look at what it shows before you go on", *STAGE.lock().unwrap_or_else(|e| e.into_inner()));
+                    let _ = unsafe { CoCancelCall(w.2, 0) };
+                    w = worker(choice.clone());
+                    json!({"ok": false, "why": why})
+                }
+            };
             r["id"] = m["id"].clone();
             say(&r);
+            if r["why"].as_str().is_some_and(|w| w.starts_with("that app does not answer (")) {
+                real::end();
+                menu::close_open();
+            }
         }
     });
     for line in std::io::stdin().lock().lines() {

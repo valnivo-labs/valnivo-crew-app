@@ -1,4 +1,4 @@
-//! The two input modes of Give control (Kabil 17 Nov: "you move, the agent waits" by default; "Hands-off" when the person opts in).
+//! The two input modes of Give control ("you move, the agent waits" by default; "Hands-off" when the person opts in).
 //!
 //! - Yield (always, the default): any REAL mouse movement, click or key on this computer pauses the agent until the person has been
 //!   idle for YIELD_IDLE_MS. /act then answers {ok:false, why: WAITING, retry:true} and the page asks again a little later. The agent's
@@ -21,7 +21,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 pub const YIELD_IDLE_MS: u64 = 4_000;
-pub const HANDS_OFF_IDLE_MS: u64 = 600_000; // Kabil 17 Nov: 60 s was too short, the crew often thinks longer between actions
+pub const HANDS_OFF_IDLE_MS: u64 = 600_000; // 60 s was too short, the crew often thinks longer between actions
 pub const ESC_WINDOW_MS: u64 = 1_500;
 pub const ESC_COUNT: usize = 3;
 /// Marks the agent's own events on macOS (enigo's event_source_user_data); "VALN".

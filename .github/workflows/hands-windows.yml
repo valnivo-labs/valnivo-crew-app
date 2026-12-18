@@ -36,3 +36,30 @@ jobs:
         with:
           name: proof-${{ matrix.os }}
           path: desktop/hands/win/proof/out/*.jpg
+  stop:
+    # the app's own code with crew-hands, against a stand-in for Crew: Stop from Crew and in the app
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            desktop/hands/win
+            desktop/src-tauri
+      - name: Build
+        run: |
+          (cd desktop/hands/win && cargo build --release)
+          mkdir -p desktop/src-tauri/binaries && cp desktop/hands/win/target/release/crew-hands.exe desktop/src-tauri/binaries/crew-hands-x86_64-pc-windows-msvc.exe
+          cd desktop/src-tauri && cargo test --no-run 2>&1 | tee ../../build.txt
+      - name: Stop
+        run: |
+          t=$(grep -oE 'target.debug.deps.valnivo_console-[0-9a-f]+\.exe' build.txt | tail -1 | tr '\\' '/')
+          PYTHONIOENCODING=utf-8 python -u desktop/hands/win/proof/stop.py "$(cygpath -w "$PWD/desktop/hands/win/target/release/crew-hands.exe")" "$(cygpath -w "$PWD/desktop/src-tauri/$t")"

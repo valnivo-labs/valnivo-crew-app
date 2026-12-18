@@ -144,13 +144,22 @@ impl Drop for Guard {
             }
             let (win, began) = (HWND(w as *mut _), Instant::now());
             let ui = ui.get();
-            let mut since = Instant::now();
+            let (mut since, mut theirs) = (Instant::now(), false);
             while unsafe { IsWindow(Some(win)) }.as_bool() && began.elapsed() < Duration::from_secs(60) && since.elapsed() < Duration::from_millis(quiet) {
                 if !over.load(Ordering::SeqCst) || unsafe { IsHungAppWindow(win) }.as_bool() {
                     since = Instant::now();
                 }
                 let left = || popups(win).into_iter().filter(|p| !known.contains(&(p.0 as isize)) && (class_of(*p) == "#32768" || !items(&ui, *p, true).is_empty())).collect::<Vec<_>>();
-                if !(front() == win && person(1500)) && (menu_mode(win).is_some() || !left().is_empty()) {
+                let mine = |yes: bool| { let mut o = OPEN.lock().unwrap(); if yes && o.is_none() { *o = Some((w, known.clone())) } else if !yes && o.as_ref().is_some_and(|o| o.0 == w) { *o = None } };
+                if menu_mode(win).is_none() && left().is_empty() {
+                    if theirs {
+                        mine(true);
+                    }
+                    theirs = false;
+                } else if theirs || front() == win && person(1500) {
+                    theirs = true; // the person opened it: it stays until they close it, however long they read, also when this program ends
+                    mine(false);
+                } else {
                     shut(win, &left, 900);
                 }
                 nap(80);
@@ -612,6 +621,7 @@ impl Hands {
                         l = self.inner(&pick(&l, p)?.clone(), g)?;
                     }
                 }
+                self.in_time()?;
                 choose(&pick(&l, p)?.clone())?;
                 nap(250);
                 return Ok(json!({}));

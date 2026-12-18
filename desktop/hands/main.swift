@@ -126,7 +126,9 @@ let KEYS: [String: CGKeyCode] = ["return": 36, "enter": 76, "tab": 48, "space": 
 let MODS: [String: CGEventFlags] = ["cmd": .maskCommand, "shift": .maskShift, "alt": .maskAlternate, "ctrl": .maskControl]
 
 struct Win { let app: NSRunningApplication; let ax: E; let id: CGWindowID; let title: String; let rect: CGRect }
-struct Seen { let win: Win; var refs: [E]; let origin: CGPoint; let scale: Double; let url: String; /** the item the person is being asked about */ var asked: E?; /** asked while the agent had the real mouse */ var askedReal = false }
+struct Seen { let win: Win; var refs: [E]; let origin: CGPoint; let scale: Double; let url: String; /** the item the person is being asked about */ var asked: E?; /** asked while the agent had the real mouse */ var askedReal = false; /** the step that was asked about */ var askedStep = "" }
+/// A step without the person's answer: a yes counts for exactly the step it was given for.
+func stepKey(_ a: [String: Any]) -> String { var b = a; for k in ["yes", "ask", "risk"] { b[k] = nil }; return (try? JSONSerialization.data(withJSONObject: b, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? "?" }
 
 let out = NSLock()
 /// One line to the app. Answers and events come from different threads.
@@ -434,7 +436,7 @@ final class Hands {
     func kids(_ e: E, _ d: Int, _ box: CGRect) { let b = ["AXScrollArea", "AXWebArea"].contains(role(e)) ? (frame(e).map { $0.intersection(box) } ?? box) : box; for k in els(e, "AXChildren") { walk(k, d + 1, b) } }
     walk(w.ax, 0, w.rect)
     if refs.isEmpty && !short { woken.remove(w.app.processIdentifier); _ = axApp(w.app); await pause(900); nudge(w.app, w.ax); n = 0; walk(w.ax, 0, w.rect) }      // Electron apps build their items only when first asked
-    try inTime()
+    try inTime(); guard try page(w) == url else { throw No("the page changed while looking: look again") }      // what was read belongs to the page it started on
     var im: Data?
     let behind = !url.isEmpty && url != CLOSED && !settings(w.app.bundleIdentifier ?? "") && covered(w)
     if behind || short || url == CLOSED { im = nil } else {
@@ -443,7 +445,7 @@ final class Hands {
       guard try page(w) == url, frame(w.ax) == w.rect, dark.allSatisfy({ frame($0.0) == $0.1 }), url.isEmpty || settings(w.app.bundleIdentifier ?? "") || !covered(w) else { throw No("the window changed while looking: look again") }
       try inTime()
     }
-    seen[key] = Seen(win: w, refs: refs, origin: w.rect.origin, scale: pic, url: url, asked: seen[key]?.asked)
+    seen[key] = Seen(win: w, refs: refs, origin: w.rect.origin, scale: pic, url: url, asked: seen[key]?.asked, askedReal: seen[key]?.askedReal ?? false, askedStep: seen[key]?.askedStep ?? "")
     var out: [String: Any] = ["app": w.app.localizedName ?? "", "title": clip(w.title, 120), "url": clip(url, 300), "items": lines, "cut": cut, "w": Int(w.rect.width * pic), "h": Int(w.rect.height * pic)]
     if url == CLOSED { out["note"] = CLOSEDWHY + ". The items are the way to the open pages" } else if let im { out["jpeg"] = im.base64EncodedString() } else if !behind { out["note"] = "no picture: this window has more in it than could be checked for password fields. Scroll, or work with the items" } else { out["note"] = "no picture: that window is completely covered, so the browser stopped drawing it and loads no new page. The items are current. For a picture or a new page, ask the person to leave a strip of it in sight" }
     return out
@@ -514,12 +516,39 @@ final class Hands {
     guard settings(s.win.app.bundleIdentifier ?? "") else { return asks(a, e, s, cmd) }
     // settings: every change is asked about, in every mode, with the page, the item and how it is now
     let kind = a["kind"] as? String ?? "", k = (a["key"] as? String ?? "").lowercased(); if !["press", "fill", "type", "key", "menu", "drag"].contains(kind) { return nil }
-    if kind == "press", let e, nav(e) { return nil }
-    if kind == "key", ["tab", "pageup", "pagedown"].contains(k) { return nil }
-    let t = e.map { pressable($0) ?? $0 }, on = t.flatMap { attr($0, "AXValue") }, now = on.flatMap { v -> String? in if let n = v as? Int, ["AXCheckBox", "AXSwitch", "AXRadioButton"].contains(role(t!)) { return n == 0 ? "off" : "on" }; return (v as? String).map { clip($0, 60) } }
-    let what = kind == "key" ? "the " + ((a["mods"] as? [String] ?? []) + [k]).joined(separator: "+") + " key" : kind == "menu" ? (a["path"] as? [String] ?? []).joined(separator: " > ") : [meaning(e, s), ["fill", "type"].contains(kind) ? "put in: \(a["text"] as? String ?? "")" : ""].filter { !$0.isEmpty }.joined(separator: " | ")
-    return "Settings, \(s.win.title): \(what.isEmpty ? "an item without a name" : what)" + (now.map { $0.isEmpty ? "" : " (now \($0))" } ?? "")
+    if a["ask"] as? Bool != true, kind == "press" && e.map(nav) == true || kind == "key" && ["tab", "pageup", "pagedown"].contains(k) { return nil }
+    let e = kind == "menu" ? nil : e ?? el(axApp(s.win.app), "AXFocusedUIElement")      // keys go where the cursor is
+    let t = e.map { pressable($0) ?? $0 }, now = t.map(state)
+    var key = "", item = ""
+    if kind == "key" {
+      key = "the " + ((a["mods"] as? [String] ?? []) + [k]).joined(separator: "+") + " key"
+      if let cmd { key += ": " + label(cmd) } else if ["return", "enter"].contains(k), let d = el(s.win.ax, "AXDefaultButton") { key += ": " + label(d) }
+    }
+    if let x = e {
+      let y = t ?? x, said = meaning(x, s); if role(y) == "AXMenuItem", let o = owner(y) { item = o + ": " }
+      if words(y).isEmpty, words(x).isEmpty { item += beside(y) + (said.isEmpty ? "" : " | ") }
+      item += said
+    }
+    let what = [key, kind == "menu" ? (a["path"] as? [String] ?? []).joined(separator: " > ") : item, (a["pick"] as? String).map { "choose \"\($0)\"" } ?? "", ["fill", "type"].contains(kind) ? "put in: \(a["text"] as? String ?? "")" : ""].filter { !$0.isEmpty }.joined(separator: " | ")
+    return "Settings, \(s.win.title): \(what)" + (now.map { $0.isEmpty ? "" : " (now \($0))" } ?? "")
   }
+  /// How an item is now: on or off, the choice, the number.
+  func state(_ e: E) -> String {
+    let v = attr(e, "AXValue"); if let n = v as? Int, ["AXCheckBox", "AXSwitch", "AXRadioButton"].contains(role(e)) { return n == 0 ? "off" : "on" }
+    return (v as? String).map { clip($0, 60) } ?? (v as? NSNumber).map { String(format: "%g", (($0.doubleValue * 100).rounded() / 100)) } ?? ""
+  }
+  /// An item without a name of its own: the words on the same line.
+  func beside(_ e: E) -> String {
+    guard let f = frame(e) else { return "" }; var up = el(e, "AXParent")
+    for _ in 0..<4 {
+      guard let u = up, !["AXWindow", "AXSplitGroup"].contains(role(u)) else { break }; var q = [u], n = 0, l: [(CGFloat, String)] = []
+      while !q.isEmpty, n < 200 { let x = q.removeFirst(); n += 1; if role(x) == "AXStaticText", let g = frame(x), g.minY < f.maxY, g.maxY > f.minY, !str(x, "AXValue").isEmpty { l.append((g.minX, str(x, "AXValue"))) }; q += els(x, "AXChildren") }
+      if !l.isEmpty { return clip(l.sorted { $0.0 < $1.0 }.map(\.1).joined(separator: " "), 120) }; up = el(u, "AXParent")
+    }
+    return ""
+  }
+  /// The list a menu entry belongs to.
+  func owner(_ e: E) -> String? { var up = el(e, "AXParent"); for _ in 0..<4 { guard let u = up else { return nil }; if ["AXPopUpButton", "AXMenuButton"].contains(role(u)) { let n = words(u); return (n.isEmpty ? beside(u) : n) + " (now \(state(u)))" }; up = el(u, "AXParent") }; return nil }
   /// The list of pages, and back and forward: they change nothing. A page that is closed cannot be chosen.
   func nav(_ e: E) -> Bool { var up: E? = e; for _ in 0..<6 { guard let u = up else { return false }; let i = str(u, "AXIdentifier"); if ["chevron.backward", "chevron.forward"].contains(i) || settingsPage(i) && inside(u, "AXOutline") { return true }; up = el(u, "AXParent") }; return false }
   func closedPage(_ e: E) -> Bool { var q = [e], n = 0, up: E? = e; for _ in 0..<4 { guard let u = up else { break }; q.append(u); if role(u) == "AXRow" { break }; up = el(u, "AXParent") }; guard inside(e, "AXOutline") else { return false }; while !q.isEmpty, n < 40 { let u = q.removeFirst(); n += 1; let i = str(u, "AXIdentifier"); if i.hasPrefix("com.apple."), !i.contains("sidebar") { return !settingsPage(i) }; if ["AXRow", "AXCell"].contains(role(u)) { q += els(u, "AXChildren") } }; return true }
@@ -543,6 +572,7 @@ final class Hands {
         guard let p = a["pick"] as? String else { return nil }; words = p + (words.isEmpty ? "" : " | " + words)
         if closes(nil, p) { must = must || !quiet }; if files { must = true }
       } else {
+      if let p = a["pick"] as? String { words = (words.isEmpty ? e.map { beside(pressable($0) ?? $0) } ?? "" : words) + ": choose \"\(p)\"" + (e.map { " (now \(state(pressable($0) ?? $0)))" } ?? ""); if files { must = true } }
       if e == nil { words = "a spot without a name"; must = must || !quiet }
       if let e, role(pressable(e) ?? e) == "AXButton", let p = panel(s) { must = true; words = words + " | " + p }
       // a browser's own list of downloads: a press there opens the file
@@ -607,7 +637,7 @@ final class Hands {
     guard let s = seen[key] else { throw No("look at that window first") }
     let w = try window(key), u = try pageNow(w, a); try inTime(); guard u == s.url || ["take", "restore"].contains(a["kind"] as? String ?? "") else { seen[key] = nil; throw No("the page changed since the last look: look again") }
     guard abs(w.rect.width - s.win.rect.width) < 2, abs(w.rect.height - s.win.rect.height) < 2 else { seen[key] = nil; throw No("the window changed size: look again") }
-    return Seen(win: w, refs: s.refs, origin: w.rect.origin, scale: s.scale, url: u, asked: s.asked, askedReal: s.askedReal)
+    return Seen(win: w, refs: s.refs, origin: w.rect.origin, scale: s.scale, url: u, asked: s.asked, askedReal: s.askedReal, askedStep: s.askedStep)
   }
   /// Keys go to the app's own current window: make that the one we mean, and only while the person is not in that app.
   func aim(_ s: Seen, _ e: E?, text: Bool = false) async throws {
@@ -649,6 +679,11 @@ final class Hands {
     if flag(s.win.ax, "AXMinimized") == true, kind != "restore" { throw No("that window is minimized: restore brings it back") }
     if settings(s.win.app.bundleIdentifier ?? "") {
       if ["take", "drag", "go", "cells", "file"].contains(kind) { throw No("that does not work in the settings: use press and fill") }
+      if kind == "press", a["button"] as? String == "right" || a["double"] as? Bool == true { throw No("only plain presses work in the settings") }
+      if ["press", "fill", "type", "key"].contains(kind) {             // a question nobody can understand is not asked
+        let e = a["yes"] != nil && s.asked != nil || a["ref"] != nil || a["x"] != nil ? try target(a, s) : el(axApp(s.win.app), "AXFocusedUIElement")
+        guard let e, !meaning(e, s).isEmpty || !beside(pressable(e) ?? e).isEmpty || nav(e) else { throw No("which setting that is cannot be told: the person does that") }
+      }
       if kind == "press", a["yes"] == nil, let e = try? target(a, s), closedPage(e) { throw No(CLOSEDWHY) }
       if s.url == CLOSED { guard kind == "press", a["yes"] == nil, a["button"] as? String != "right", let e = try? target(a, s), nav(e) else { throw No(CLOSEDWHY) } }
     }
@@ -664,8 +699,8 @@ final class Hands {
       if let w = must, w.hasPrefix("run: "), w.count > 260 { throw No("that command is too long to show to the person in full: split it") }
       if let w = must, w.count > 280, ["cells", "drag", "menu", "type", "key", "fill"].contains(kind) || settings(s.win.app.bundleIdentifier ?? ""), !w.hasPrefix("run: ") { throw No("that is too long to show to the person in full: do it in smaller parts") }
       guard let words = must else { if a["yes"] != nil { throw No("that item changed since the person was asked: look again") }; return nil }
-      if let yes = a["yes"] as? String { if yes == clip(words, 290) { return nil }; throw No("that item changed since the person was asked: look again") }
-      seen[a["window"] as? String ?? ""]?.asked = e ?? item; seen[a["window"] as? String ?? ""]?.askedReal = real.isOn(pid)
+      if let yes = a["yes"] as? String { if yes == clip(words, 290), s.askedStep == stepKey(a) { return nil }; throw No("that item changed since the person was asked: look again") }
+      seen[a["window"] as? String ?? ""]?.asked = e ?? item; seen[a["window"] as? String ?? ""]?.askedReal = real.isOn(pid); seen[a["window"] as? String ?? ""]?.askedStep = stepKey(a)
       return ["ok": false, "held": true, "label": clip(words, 290), "app": s.win.app.localizedName ?? ""]
     }
     switch kind {
@@ -715,6 +750,11 @@ final class Hands {
       if secure(e) { throw No("that is a password field: only the person fills it in") }
       if frameButton(e) { throw No("that closes, hides or moves the person's window") }
       if a["button"] as? String == "right" || a["double"] as? Bool == true { return try await extra(a, e, s, byReal) { try held(e) } }
+      if let want = a["pick"] as? String {
+        guard let p = pressable(e), ["AXPopUpButton", "AXMenuButton"].contains(role(p)) else { throw No("pick without button=right is for a list that opens: this item is none") }
+        if isCopy(want) { throw No("the clipboard is the person's: use fill or type instead") }; if let h = try held(e) { return h }
+        return try await rightMenu(a, p, p, s, false, "AXPress")
+      }
       let rows = s.win.app.bundleIdentifier?.lowercased() == "com.apple.finder"      // two clicks on a file would open it
       if byReal, !rows { if let h = try held(e) { return h }; try await realClick(e, s, a["yes"] == nil ? spot(a, s) : nil); break }
       if flag(e, "AXEnabled") == false { throw No("that item is switched off right now (some apps switch items off while they are in the background)") }
@@ -857,10 +897,10 @@ final class Hands {
     return [:]
   }
   /// The menu of a right click: opened, read or used, and closed in the same step. One left open blocks the app until someone closes it.
-  func rightMenu(_ a: [String: Any], _ e: E, _ hit: E?, _ s: Seen, _ byReal: Bool) async throws -> [String: Any] {
+  func rightMenu(_ a: [String: Any], _ e: E, _ hit: E?, _ s: Seen, _ byReal: Bool, _ how: String = "AXShowMenu") async throws -> [String: Any] {
     let pid = s.win.app.processIdentifier, before = front(), pick = a["pick"] as? String; menuOf = pid; defer { menuOf = 0 }
     if byReal, hit == nil { guard let p = spot(a, s) ?? middle(e) else { throw No("that item is not in sight") }; try await real.click(p, pid, right: true) }
-    else { guard let hit else { throw No("that item opens no menu in the background: use menu, or take_over") }; Task.detached { AXUIElementPerformAction(hit, "AXShowMenu" as CFString) } }
+    else { guard let hit else { throw No("that item opens no menu in the background: use menu, or take_over") }; Task.detached { AXUIElementPerformAction(hit, how as CFString) } }
     var m: E?; for _ in 0..<15 { await pause(80); m = openMenu(s); if m != nil { break } }
     func close() async { for _ in 0..<4 { guard let m = openMenu(s) else { break }; AXUIElementPerformAction(m, "AXCancel" as CFString); await pause(120); if openMenu(s) == nil { break }; escape(pid); await pause(120) }; if !byReal { giveBack(before, pid) } }
     guard let m else { escape(pid); await close(); throw No("no menu opened there") }
@@ -957,6 +997,7 @@ final class Hands {
     let p = try await script("on run a\ntell application \"Finder\"\nwith timeout of 8 seconds\nreturn POSIX path of ((target of (first Finder window whose id is ((item 1 of a) as integer))) as alias)\nend timeout\nend tell\nend run", ["\(w.id)"])
     guard p.hasPrefix("/") else { throw No("that window shows no folder") }; return p.hasSuffix("/") ? p : p + "/"
   }
+  var fileAsked = ""                             // the file step the person is being asked about, and which file it was
   func file(_ a: [String: Any], _ s: Seen) async throws -> [String: Any] {
     let act = a["act"] as? String ?? "", name = a["name"] as? String ?? "", to = a["to"] as? String ?? "", here = try await folder(s.win), bad = { (x: String) in x.isEmpty || x.contains("/") || x.contains(":") || x == "." || x == ".." }
     if bad(name) || act == "rename" && bad(to) || !to.isEmpty && to.contains("/") { throw No("give the name of one file or folder, not a path") }
@@ -964,10 +1005,15 @@ final class Hands {
     // the name as the window shows it (it may hide the ending) -> the real one
     func real(_ n: String) async throws -> String { try await script(tellF("if exists item (item 2 of a) of f then return name of item (item 2 of a) of f\nset l to (every item of f whose displayed name is (item 2 of a))\nif (count of l) is 1 then return name of item 1 of l\nif (count of l) > 1 then return \"//several\"\nreturn \"\""), [here, n]) }
     func taken(_ dir: String, _ n: String) async throws -> Bool { try await script(tellF("return (exists item (item 2 of a) of f) as text"), [dir, n]) == "true" }
+    var about = name
+    /// Which file it is, beyond its name: another one put in its place meanwhile is refused.
+    func ident() -> String { let t = (try? FileManager.default.attributesOfItem(atPath: here + about)) ?? [:]; return "\(stepKey(a)) \(t[.systemNumber] ?? "") \(t[.systemFileNumber] ?? "") \(t[.size] ?? "") \((t[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)" }
     /// Asked always: places with settings, and files that may run something. Otherwise like the rest: the bin counts as deleting.
     func ask(_ words: String, always: Bool) throws -> [String: Any]? {
+      let words = words + " (folder \((here as NSString).lastPathComponent))"
       let must = a["ask"] as? Bool == true || always || !quiet && act == "bin", l = clip(words, 290); if must, l != words, words.count > 280 || l.hasSuffix("…") { throw No("that name is too long to show to the person in full") }
-      if let yes = a["yes"] as? String { guard yes == l, must else { throw No("that changed since the person was asked: look again") }; return nil }
+      if let yes = a["yes"] as? String { guard yes == l, must else { throw No("that changed since the person was asked: look again") }; guard fileAsked == ident() else { throw No("that is not the file the person was asked about any more: look again") }; return nil }
+      if must { fileAsked = ident() }
       return must ? ["ok": false, "held": true, "label": l, "app": "Finder"] : nil
     }
     if act == "folder" {
@@ -975,7 +1021,7 @@ final class Hands {
       if let h = try ask("make the folder \(name) in \(here)", always: guarded(here + name)) { return h }
       _ = try await script(tellF("make new folder at f with properties {name:(item 2 of a)}"), [here, name]); return ["note": "made the folder \(clip(name, 80))"]
     }
-    let n = try await real(name); if n == "//several" { throw No("several items there are called \(name): give the full name with its ending") }; guard !n.isEmpty else { throw No("\(clip(name, 80)) is not in that window") }
+    let n = try await real(name); if n == "//several" { throw No("several items there are called \(name): give the full name with its ending") }; guard !n.isEmpty else { throw No("\(clip(name, 80)) is not in that window") }; about = n
     let what = try await script(tellF("return (class of item (item 2 of a) of f) as text"), [here, n]), path = here + n, dir = what == "folder"
     if what == "alias file", act != "bin" { throw No("that is an alias: it only points to another file. Use the file itself") }
     switch act {

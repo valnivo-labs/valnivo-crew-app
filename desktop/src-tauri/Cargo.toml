@@ -1,6 +1,6 @@
 [package]
 name = "valnivo-console"
-version = "0.19.1"
+version = "0.21.0"
 description = "Valnivo Crew as an app for macOS and Windows"
 edition = "2021"
 publish = false
@@ -16,7 +16,7 @@ tauri-plugin-window-state = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
-tauri-plugin-deep-link = "2"   # Kabil 4 Dec: valnivo-crew:// brings the browser sign-in back (src/signin.rs)
+tauri-plugin-deep-link = "2"   # valnivo-crew:// brings the browser sign-in back (src/signin.rs)
 getrandom = "0.2"             # the sign-in state (src/signin.rs)
 serde_json = "1"
 enigo = "0.2"          # Give control, built into the app (src/control.rs): real mouse and keyboard input
