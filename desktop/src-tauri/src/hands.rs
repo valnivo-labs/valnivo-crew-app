@@ -204,11 +204,11 @@ impl Hands {
         let me = self.clone();
         std::thread::spawn(move || {
             let why = me.run(gen, &mut w, &crew, first, until);
+            if me.gen.load(Ordering::SeqCst) == gen {
+                me.end(why); // before the program is ended below: it lets go of the mouse and gives the person their window back
+            }
             lock(&me.child).take_if(|p| p.0 == gen);
             drop(w);
-            if me.gen.load(Ordering::SeqCst) == gen {
-                me.end(why);
-            }
         });
         Ok(())
     }
@@ -298,7 +298,13 @@ impl Hands {
 
     /// End it here, and tell Crew. `why` as in Ended; "" = only to make room for a new start.
     pub fn end(&self, why: &'static str) {
-        let was = lock(&self.live).take();
+        let was = {
+            let mut l = lock(&self.live);
+            if !why.is_empty() && (l.is_some() || why == "stopped") {
+                *lock(&self.ended) = why; // together with the end itself; the person's Stop is the reason, also when Crew's answer came first
+            }
+            l.take()
+        };
         self.gen.fetch_add(1, Ordering::SeqCst);
         if let Some((_, c)) = lock(&self.child).take() {
             let mut c = lock(&c);
@@ -312,13 +318,7 @@ impl Hands {
         }
         let crew = lock(&self.crew).take();
         if was.is_none() {
-            if why == "stopped" {
-                *lock(&self.ended) = why; // the person's Stop is the reason, also when Crew's answer came first
-            }
             return;
-        }
-        if !why.is_empty() {
-            *lock(&self.ended) = why;
         }
         (self.on_change)(None);
         if let Some(c) = crew.filter(|_| why != "lost" && why != "ended") {
@@ -449,6 +449,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    /// One at a time: a helper started in the same moment by another test can hold this one's input open.
+    static ONE: Mutex<()> = Mutex::new(());
     /// A stand-in for crew-hands: a shell script that answers like it.
     fn fake(dir: &str, slow: bool) -> PathBuf {
         let d = std::env::temp_dir().join(format!("crew-hands-{}-{dir}", std::process::id()));
@@ -468,6 +470,7 @@ mod tests {
 
     #[test]
     fn takes_work_answers_it_and_stops() {
+        let _one = lock(&ONE);
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let shown = Arc::new(AtomicUsize::new(0));
         let (s2, n2) = (seen.clone(), shown.clone());
@@ -495,6 +498,7 @@ mod tests {
     }
     #[test]
     fn no_questions_only_when_the_page_and_crew_both_say_so_and_the_real_mouse_shows() {
+        let _one = lock(&ONE);
         let d = std::env::temp_dir().join(format!("crew-hands-{}-g", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("hands.sh");
@@ -513,6 +517,7 @@ mod tests {
     }
     #[test]
     fn stop_ends_a_step_under_way_and_sends_nothing_after() {
+        let _one = lock(&ONE);
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let s2 = seen.clone();
         let h = Hands::new(Some(fake("b", true)), |_| {});
@@ -528,6 +533,7 @@ mod tests {
     }
     #[test]
     fn a_grant_crew_does_not_know_never_starts_and_one_taken_back_ends() {
+        let _one = lock(&ONE);
         let h = Hands::new(Some(fake("c", false)), |_| {});
         assert_eq!(h.start(Arc::new(|_, _| Ok((404, json!({"ok": 0})))), Setup { apps: notes(), ..Default::default() }), Err("pass".into()));
         assert_eq!(h.start(Arc::new(|_, _| Err("x".into())), Setup { apps: notes(), ..Default::default() }), Err("offline".into()));
@@ -542,7 +548,21 @@ mod tests {
         assert_eq!(Hands::new(None, |_| {}).status(false)["why"], json!("no_worker"));
     }
     #[test]
+    fn a_grant_ended_in_crew_lets_the_helper_finish_by_itself() {
+        let _one = lock(&ONE);
+        let p = fake("g", false);
+        let mark = p.with_file_name("let-go");
+        let _ = std::fs::remove_file(&mark);
+        let body = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, format!("{body}\nsleep 0.2; touch '{}'\n", mark.display())).unwrap(); // its input closed: it lets go of the mouse, then ends
+        let h = Hands::new(Some(p), |_| {});
+        let n = AtomicUsize::new(0);
+        h.start(Arc::new(move |_, _| if n.fetch_add(1, Ordering::SeqCst) == 0 { Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000}))) } else { Ok((404, json!({"ok": 0, "why": "control taken back"}))) }), Setup { apps: notes(), ..Default::default() }).unwrap();
+        assert!(until(|| h.now().is_none() && mark.exists()), "it was killed before it could let go");
+    }
+    #[test]
     fn a_stop_elsewhere_ends_a_step_under_way() {
+        let _one = lock(&ONE);
         let h = Hands::new(Some(fake("d", true)), |_| {});
         let crew: Crew = Arc::new(|b, _| if b["op"] == json!("on") { Ok((404, json!({"ok": 0, "why": "control taken back"}))) } else { Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000, "job": {"id": 1, "act": {"kind": "press"}}, "hold": null}))) });
         let t = Instant::now();
@@ -552,6 +572,7 @@ mod tests {
     }
     #[test]
     fn a_stop_during_the_start_counts() {
+        let _one = lock(&ONE);
         let h = Hands::new(Some(fake("e", false)), |_| {});
         let h2 = h.clone();
         let crew: Crew = Arc::new(move |_, _| { h2.end("stopped"); Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000}))) });
@@ -560,6 +581,7 @@ mod tests {
     }
     #[test]
     fn the_small_window() {
+        let _one = lock(&ONE);
         let l = Live { gen: 1, agent: "ava <b>".into(), at: "16:05".into(), apps: vec![("a".into(), "Notes".into()), ("b.c".into(), "".into())], hold: Some((4, "Send & go".into())), ..Default::default() };
         assert_eq!(badge_url(&l), "hands.html?who=ava%20%3Cb%3E&apps=Notes%2C%20b%2Ec&until=16%3A05&hold=4&what=Send%20%26%20go");
         assert!(badge_url(&Live { all: true, quiet: true, real: true, ..Default::default() }).ends_with("&all=1&quiet=1&real=1"));
