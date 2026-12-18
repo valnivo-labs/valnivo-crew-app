@@ -61,5 +61,5 @@ jobs:
           cd desktop/src-tauri && cargo test --no-run 2>&1 | tee ../../build.txt
       - name: Stop
         run: |
-          t=$(grep -oE 'target.debug.deps.valnivo_console-[0-9a-f]+\.exe' build.txt | tail -1 | tr '\\' '/')
+          t=$(grep -E 'Executable unittests src.main' build.txt | sed -E 's/.*\((.*)\).*/\1/' | tr '\\' '/'); test -n "$t"
           PYTHONIOENCODING=utf-8 python -u desktop/hands/win/proof/stop.py "$(cygpath -w "$PWD/desktop/hands/win/target/release/crew-hands.exe")" "$(cygpath -w "$PWD/desktop/src-tauri/$t")"
