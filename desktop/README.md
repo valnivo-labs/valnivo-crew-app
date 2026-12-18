@@ -34,7 +34,7 @@ separate `desktop-helper` that browser users install. Push the mouse into the **
 **Take back control**.
 
 - **macOS:** the first time, macOS asks to allow *Valnivo Crew* under **System Settings → Privacy & Security → Accessibility**.
-  Until the app is signed with an Apple Developer ID, macOS may ask again after an update (the ad-hoc signature changes).
+  They stay after an update from the first version after 0.21.0 on; that update itself asks once more.
 - **Windows:** nothing to allow. It cannot click into windows that run as administrator.
 - If the separate helper already runs, the app leaves the port to it.
 
@@ -101,11 +101,16 @@ The workflow lives only in the public repository (`.github/workflows/desktop.yml
 
 Until the owner's certificates are added, both systems warn on first open:
 
-- **macOS** (ad-hoc signed): "Apple could not verify…". Press **Done**, then **System Settings → Privacy & Security → Open
+- **macOS** (not signed with an Apple certificate): "Apple could not verify…". Press **Done**, then **System Settings → Privacy & Security → Open
   Anyway**. Or, once: `xattr -dr com.apple.quarantine "/Applications/Valnivo Crew.app"`.
 - **Windows** (unsigned): SmartScreen. **More info → Run anyway**.
 
-Signing needs the owner's Apple Developer ID (with notarisation) and a Windows code-signing certificate; both are added as
+The Mac app carries a certificate of our own, the same in every release (`ci/mac-sign.sh`; secrets `MAC_SIGNING_P12` and
+`MAC_SIGNING_PASSWORD`). It does not remove the warning above. It keeps the permissions: macOS ties Accessibility, Screen
+Recording and the microphone to the signature, so they stay after an update. Versions up to 0.21.0 were signed ad hoc, so the
+first update after that one asks once more. Losing the key means everyone is asked once more.
+
+Removing the warnings needs the owner's Apple Developer ID (with notarisation) and a Windows code-signing certificate; both are added as
 secrets of the public build repository and its workflow then signs. Nothing else changes.
 
 ## Windows title bar
