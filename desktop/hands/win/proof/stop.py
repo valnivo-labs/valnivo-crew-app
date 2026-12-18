@@ -45,7 +45,8 @@ class Http(http.server.BaseHTTPRequestHandler):
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Http); srv.daemon_threads = True; threading.Thread(target=srv.serve_forever, daemon=True).start()
 running = lambda: "crew-hands" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq crew-hands.exe", "/NH"], capture_output=True, text=True).stdout
 def apps():
-    p = subprocess.run([sys.argv[1]], input=json.dumps({"op": "apps", "id": 1}) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=60); return json.loads(p.stdout.splitlines()[0])["apps"]
+    p = subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"); p.stdin.write(json.dumps({"op": "apps", "id": 1}) + "\n"); p.stdin.flush()      # it ends when its input closes
+    l = json.loads(p.stdout.readline())["apps"]; p.stdin.close(); p.wait(timeout=10); return l
 note = next(a["id"] for a in apps() if "notepad" in a["id"].lower() and "++" not in a["id"]); print("app:", note)
 person = subprocess.Popen([sys.executable, "-c", "import tkinter as t;r=t.Tk();r.title('The person');r.geometry('420x300+560+420');r.lift();r.mainloop()"]); mine = until(lambda: u.FindWindowW(None, "The person"), 30)
 def front():
