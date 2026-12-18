@@ -1,31 +1,38 @@
-# Install the released Windows app silently and check that crew-hands is in it, runs without extra runtimes and answers.
-name: Windows installer check
+# Compile crew-hands for Windows and prove it on a real Windows desktop (desktop/hands/win/proof/proof.py), with test content only.
+# Runs on the branch hands-windows of the public repo, not on main: push desktop/ there (with this file as .github/workflows/hands-windows.yml).
+name: Windows proof
 on:
   push:
     branches: [hands-windows]
 permissions:
   contents: read
 jobs:
-  installer:
-    runs-on: windows-2025
-    timeout-minutes: 15
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop/hands/win
     steps:
-      - shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: desktop/hands/win
+      - name: Build, and fetch the apps to test with (side by side)
         run: |
-          gh release download desktop-v0.20.0 -R valnivo-labs/valnivo-crew-app -p Valnivo-Crew-Windows-Setup.exe
-          gh attestation verify Valnivo-Crew-Windows-Setup.exe -R valnivo-labs/valnivo-crew-app
-          Start-Process .\Valnivo-Crew-Windows-Setup.exe -ArgumentList '/S' -Wait
-          $h = Get-ChildItem $env:LOCALAPPDATA, 'C:\Program Files', 'C:\Program Files (x86)' -Recurse -Filter crew-hands.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $h) { throw 'crew-hands.exe is not installed' }
-          Get-ChildItem $h.DirectoryName | Format-Table Name, Length
-          $dump = (Get-ChildItem 'C:\Program Files\Microsoft Visual Studio' -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Where-Object FullName -match 'x64\\x64' | Select-Object -First 1).FullName
-          if ($dump) { $deps = & $dump /dependents $h.FullName; $deps | Select-String '\.dll'; if ($deps -match 'VCRUNTIME') { throw 'it needs the Visual C++ runtime' } }
-          $a = '{"op":"status"}' | & $h.FullName; $a; if ($a -notmatch 'accessibility') { throw 'crew-hands does not answer' }
-          $app = Get-ChildItem $h.DirectoryName -Filter *.exe | Where-Object { $_.Name -notmatch 'crew-hands|uninstall' } | Select-Object -First 1
-          $p = Start-Process $app.FullName -PassThru; Start-Sleep 12
-          if ($p.HasExited) { throw "the app ended with $($p.ExitCode)" }
-          foreach ($port in 47614, 47613) { try { $r = Invoke-RestMethod "http://127.0.0.1:$port/hands" -Headers @{ Origin = 'https://crew.valnivo.eu' } -TimeoutSec 20; "port ${port}: ok=$($r.ok) os=$($r.os) apps=$($r.apps.Count)"; $ok = $r.ok } catch { "port ${port}: $_" } }
-          Stop-Process -Id $p.Id -Force
-          if ($ok -ne 1) { throw 'the installed app does not answer for side by side' }
+          (mkdir -p ../../../e && cd ../../../e && npm init -y >/dev/null && npm i electron@latest --silent && node node_modules/electron/install.js) & e=$!
+          (choco install libreoffice-fresh -y --no-progress >/dev/null 2>&1 || true) & l=$!
+          cargo test --release && cargo build --release
+          wait $e $l
+      - name: Proof
+        run: PYTHONIOENCODING=utf-8 python -u proof/proof.py "$(cygpath -w "$PWD/target/release/crew-hands.exe")" "$(cygpath -w "$PWD/../../../e/node_modules/electron/dist/electron.exe")" 'C:\Program Files\LibreOffice\program\soffice.exe'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: proof-${{ matrix.os }}
+          path: desktop/hands/win/proof/out/*.jpg
