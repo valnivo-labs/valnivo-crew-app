@@ -96,6 +96,10 @@ fn give_back(w: HWND) {
         }
     }
 }
+/// Is this window in front the app that was just opened? A new command window belongs to conhost at first.
+fn opened(f: HWND, id: &str) -> bool {
+    app_of(f).is_some_and(|a| same_app(&a, id)) || terminal(id) && console(f)
+}
 /// For some seconds after an app was opened: when it takes the front, the person gets their window back.
 fn guard_front(id: String, back: HWND, seconds: u64) {
     let back = back.0 as usize;
@@ -104,7 +108,7 @@ fn guard_front(id: String, back: HWND, seconds: u64) {
         while Instant::now() < end {
             let f = front();
             if !f.is_invalid() && f != back {
-                if app_of(f).is_some_and(|a| same_app(&a, &id)) {
+                if opened(f, &id) {
                     if person(700) {
                         return;
                     }
@@ -362,7 +366,7 @@ impl Hands {
         let (end, mut ready, mut stole) = (Instant::now() + Duration::from_secs(8), 0, false);
         while Instant::now() < end && ready < 6 {
             nap(100);
-            if front() != before && app_of(front()).is_some_and(|a| same_app(&a, id)) {
+            if front() != before && opened(front(), id) {
                 stole = true;
             }
             if self.mine(id).len() > had {
@@ -765,7 +769,8 @@ impl Hands {
                 if k == "return" || k == "enter" {
                     if terminal(app) || console(w) {
                         must = true;
-                        words = format!("run: {}", clip(e.map(|e| self.now_value(e)).unwrap_or_default().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""), 3000));
+                        let line = clip(e.map(|e| self.now_value(e)).unwrap_or_default().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""), 3000);
+                        words = format!("run: {}", if line.is_empty() { "a command that cannot be read here: look at the window first" } else { &line });
                     } else {
                         let e = e?;
                         let search = unsafe { e.CurrentAutomationId() }.is_ok_and(|b| b.to_string().to_lowercase().contains("search")) || self.name(e).to_lowercase().starts_with("search");
@@ -1041,24 +1046,39 @@ impl Hands {
                     }
                     at = self.parent(&e);
                 }
-                let p = match p {
-                    Some(p) => p,
-                    None => self.read(w)?.iter().filter_map(|e| pat(e).map(|p| { let s = size(&unsafe { e.CachedBoundingRectangle() }.unwrap_or_default()); (s.0 as i64 * s.1 as i64, p) })).max_by_key(|x| x.0).map(|x| x.1).ok_or("nothing in that window scrolls in the background")?,
-                };
-                self.in_time()?;
-                unsafe {
-                    let was = p.CurrentVerticalScrollPercent().unwrap_or(0.0);
-                    let view = p.CurrentVerticalViewSize().unwrap_or(10.0).clamp(1.0, 100.0);
-                    let to = (was + dy * view / 12.0).clamp(0.0, 100.0);
-                    let _ = p.SetScrollPercent(UIA_ScrollPatternNoScroll, to);
-                    nap(120);
-                    if (p.CurrentVerticalScrollPercent().unwrap_or(was) - was).abs() < 0.01 {
-                        let _ = p.Scroll(ScrollAmount_NoAmount, if dy < 0.0 { ScrollAmount_LargeDecrement } else { ScrollAmount_LargeIncrement });
+                let l = if p.is_none() { self.read(w)? } else { vec![] };
+                let p = p.or_else(|| l.iter().filter_map(|e| pat(e).map(|p| { let s = size(&unsafe { e.CachedBoundingRectangle() }.unwrap_or_default()); (s.0 as i64 * s.1 as i64, p) })).max_by_key(|x| x.0).map(|x| x.1));
+                if let Some(p) = p {
+                    self.in_time()?;
+                    unsafe {
+                        let was = p.CurrentVerticalScrollPercent().unwrap_or(0.0);
+                        let view = p.CurrentVerticalViewSize().unwrap_or(10.0).clamp(1.0, 100.0);
+                        let to = (was + dy * view / 12.0).clamp(0.0, 100.0);
+                        let _ = p.SetScrollPercent(UIA_ScrollPatternNoScroll, to);
                         nap(120);
                         if (p.CurrentVerticalScrollPercent().unwrap_or(was) - was).abs() < 0.01 {
-                            note = "it did not move: that is the end, or that part does not scroll".into();
+                            let _ = p.Scroll(ScrollAmount_NoAmount, if dy < 0.0 { ScrollAmount_LargeDecrement } else { ScrollAmount_LargeIncrement });
+                            nap(120);
+                            if (p.CurrentVerticalScrollPercent().unwrap_or(was) - was).abs() < 0.01 {
+                                note = "it did not move: that is the end, or that part does not scroll".into();
+                            }
                         }
                     }
+                } else {
+                    // Firefox says nothing about scrolling: bring the item into sight that is about that far away
+                    let r = rect(w);
+                    let (h, want) = (size(&r).1.max(1) as f64, dy / 12.0);
+                    let far = |e: &El| {
+                        let b = unsafe { e.CachedBoundingRectangle() }.unwrap_or_default();
+                        if size(&b).1 < 1 { 0.0 } else if dy > 0.0 { (b.bottom - r.bottom) as f64 / h } else { (b.top - r.top) as f64 / h }
+                    };
+                    let mut near: Vec<(f64, &El)> = l.iter().map(|e| (far(e), e)).filter(|x| x.0 * dy > 0.0).map(|x| ((x.0 - want).abs(), x.1)).collect();
+                    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let to = near.iter().take(60).filter(|x| self.in_page(x.1)).find_map(|x| unsafe { x.1.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) }.ok()).ok_or("nothing in that window scrolls in the background, or that is the end")?;
+                    self.in_time()?;
+                    unsafe { to.ScrollIntoView() }.map_err(|_| "that page does not scroll in the background".to_string())?;
+                    nap(200);
+                    note = "look again: here it scrolls from item to item".into();
                 }
             }
             _ => return no("unknown step"),

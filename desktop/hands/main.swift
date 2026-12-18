@@ -346,7 +346,7 @@ final class Hands {
       if k == "return" || k == "enter" {
         if let f, !field { words = meaning(f, s) }                                            // it presses what is selected
         if let d = el(s.win.ax, "AXDefaultButton") ?? els(s.win.ax, "AXSheets").first.flatMap({ el($0, "AXDefaultButton") }) { words += (words.isEmpty ? "" : " | ") + meaning(d, s) }
-        if inList(b, TERMS) { must = true; words = "run: " + clip(str(f ?? s.win.ax, "AXValue").split(separator: "\n").last.map(String.init) ?? "", 3000); break }
+        if inList(b, TERMS) { must = true; let line = clip(str(f ?? s.win.ax, "AXValue").split(separator: "\n").last.map(String.init) ?? "", 3000); words = "run: " + (line.isEmpty ? "a command that cannot be read here: look at the window first" : line); break }
         // quiet only where Return cannot send: a search field, the address bar (its address is checked), a new line in a document
         let chat = ["com.apple.mobilesms", "net.whatsapp", "com.tinyspeck", "ru.keepcoder", "org.telegram", "com.hnc.discord", "com.microsoft.teams", "org.whispersystems", "com.facebook.archon", "us.zoom", "com.openai", "com.google.gemini"].contains { b.lowercased().hasPrefix($0) }
         let quiet = f.map { f in field && (str(f, "AXSubrole") == "AXSearchField" || role(f) == "AXSearchField" || (browser(s.win.app) && !inPage(f)) || (role(f) == "AXTextArea" && s.url.isEmpty && !chat && !strong(b))) } ?? false

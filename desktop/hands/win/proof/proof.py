@@ -112,6 +112,7 @@ if k:
             check("echo crew" in x["label"], f"the question shows the command: {x['label']!r}"); print("     after the yes", slim(h.a("key", window=k, ref=f["n"], key="return", yes=x["label"]))); time.sleep(.6)
             v = ran(); check("\ncrew" in v.replace("\r", ""), f"the command ran once: {v[-120:]!r}")
             def run(t):
+                f = next(i for i in h.a("look", window=k)["items"] if i["r"] == "textarea")
                 x = h.a("type", window=k, ref=f["n"], text=t); h.a("type", window=k, ref=f["n"], text=t, yes=x.get("label", ""))
                 x = h.a("key", window=k, ref=f["n"], key="return"); h.a("key", window=k, ref=f["n"], key="return", yes=x.get("label", "")); return x
             run("for /l %i in (1,1,900) do @echo a long line of old output number %i"); time.sleep(4); look(h, k, "cmd3"); x = run("echo after much output")
