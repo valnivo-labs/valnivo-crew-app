@@ -617,7 +617,7 @@ impl Hands {
             }
             if !v.is_empty() && v != label {
                 // of a command window the end counts
-                let tail = console(w).then(|| v.trim_end().chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+                let tail = console(w).then(|| v.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n").chars().rev().take(160).collect::<Vec<_>>().into_iter().rev().collect::<String>());
                 o["v"] = json!(tail.unwrap_or_else(|| clip(&v, 160)));
             }
             if unsafe { e.CachedIsEnabled() }.is_ok_and(|b| !b.as_bool()) {
