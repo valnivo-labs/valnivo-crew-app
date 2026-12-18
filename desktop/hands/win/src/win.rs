@@ -335,7 +335,12 @@ impl Hands {
                 let mut x = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(f.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
                 ShellExecuteExW(&mut x).map_err(|e| format!("Windows did not open it: {}", clip(&e.message(), 100)))?;
             } else {
-                let (exe, mut line) = (wide(id), wide(&format!("\"{id}\"")));
+                // a command window in the classic console: else Windows may start its Terminal app instead, in front and outside what was picked
+                let console = ["cmd", "powershell", "pwsh"].contains(&base(id).as_str()).then(|| format!("{}\\System32\\conhost.exe", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())));
+                let (exe, mut line) = match &console {
+                    Some(c) => (wide(c), wide(&format!("\"{c}\" \"{id}\""))),
+                    None => (wide(id), wide(&format!("\"{id}\""))),
+                };
                 let dir = wide(&std::path::Path::new(id).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
                 let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: SW_SHOWNOACTIVATE.0 as u16, ..Default::default() };
                 let mut pi = PROCESS_INFORMATION::default();

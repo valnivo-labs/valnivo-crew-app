@@ -23,9 +23,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: desktop/hands/win
-      - run: cargo test --release && cargo build --release
-      - run: mkdir -p ../../../e && cd ../../../e && npm init -y >/dev/null && npm i electron@latest --silent && node node_modules/electron/install.js; ls node_modules/electron/dist/electron.exe || true
-      - run: choco install libreoffice-fresh -y --no-progress >/dev/null 2>&1 || true
+      - name: Build, and fetch the apps to test with (side by side)
+        run: |
+          (mkdir -p ../../../e && cd ../../../e && npm init -y >/dev/null && npm i electron@latest --silent && node node_modules/electron/install.js) & e=$!
+          (choco install libreoffice-fresh -y --no-progress >/dev/null 2>&1 || true) & l=$!
+          cargo test --release && cargo build --release
+          wait $e $l
       - name: Proof
         run: PYTHONIOENCODING=utf-8 python -u proof/proof.py "$(cygpath -w "$PWD/target/release/crew-hands.exe")" "$(cygpath -w "$PWD/../../../e/node_modules/electron/dist/electron.exe")" 'C:\Program Files\LibreOffice\program\soffice.exe'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

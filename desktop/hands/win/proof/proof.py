@@ -33,7 +33,12 @@ def show(r, n=25): print("     ", [(i["n"], i["r"], i.get("l", "")[:26], i.get("
 
 # the person: a window in front with a text box; nothing may ever land in it
 person = subprocess.Popen([sys.executable, "-c", "import tkinter as t;r=t.Tk();r.title('The person');r.geometry('420x300+560+420');e=t.Text(r);e.pack();e.focus_force();r.lift();r.attributes('-topmost',True)\ndef s():\n open(r'%s','w').write(e.get('1.0','end').strip());r.after(200,s)\ns();r.mainloop()" % os.path.join(out, "typed.txt")])
-time.sleep(2); mine = u.FindWindowW(None, "The person")
+u.FindWindowW.restype = W.HWND; u.SetForegroundWindow.argtypes = [W.HWND]; mine = None
+for _ in range(100):
+    mine = u.FindWindowW(None, "The person")
+    if mine: break
+    time.sleep(.2)
+time.sleep(1)
 def to_front():
     for _ in range(20):
         u.keybd_event(0x87, 0, 0, 0); u.keybd_event(0x87, 0, 2, 0)      # this process may then choose the front (F24: no app uses it)
@@ -163,6 +168,7 @@ for name, exe in (("Chrome", r"C:\Program Files\Google\Chrome\Application\chrome
 ff = r"C:\Program Files\Mozilla Firefox\firefox.exe"
 if os.path.exists(ff):
     print("== Firefox"); h.q(op="allow", apps=[ff]); os.makedirs(os.path.join(out, "ff"), exist_ok=True)
+    open(os.path.join(out, "ff", "user.js"), "w").write("".join(f'user_pref("{k}", {v});\n' for k, v in (("termsofuse.bypassNotification", "true"), ("datareporting.policy.dataSubmissionPolicyBypassNotification", "true"), ("browser.aboutwelcome.enabled", "false"), ("trailhead.firstrun.didSeeAboutWelcome", "true"), ("browser.shell.checkDefaultBrowser", "false"), ("browser.preonboarding.enabled", "false"))))
     p = subprocess.Popen([ff, "-no-remote", "-profile", os.path.join(out, "ff"), "-width", "700", "-height", "560", "http://127.0.0.1:8791/mail.html"]); time.sleep(12); to_front(); part("the proof itself opened it"); k = h.win("proof", 15)
     if k: page("Firefox", h, k)
     else:
