@@ -1,0 +1,35 @@
+# Compile crew-hands for Windows and prove it on a real Windows desktop (desktop/hands/win/proof/proof.py), with test content only.
+# Runs on the branch hands-windows of the public repo, not on main: push desktop/ there (with this file as .github/workflows/hands-windows.yml).
+name: Windows proof
+on:
+  push:
+    branches: [hands-windows]
+permissions:
+  contents: read
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop/hands/win
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: desktop/hands/win
+      - run: cargo test --release && cargo build --release
+      - run: mkdir -p ../../../e && cd ../../../e && npm init -y >/dev/null && npm i electron@latest --silent && node node_modules/electron/install.js; ls node_modules/electron/dist/electron.exe || true
+      - run: choco install libreoffice-fresh -y --no-progress >/dev/null 2>&1 || true
+      - name: Proof
+        run: PYTHONIOENCODING=utf-8 python -u proof/proof.py "$(cygpath -w "$PWD/target/release/crew-hands.exe")" "$(cygpath -w "$PWD/../../../e/node_modules/electron/dist/electron.exe")" 'C:\Program Files\LibreOffice\program\soffice.exe'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: proof-${{ matrix.os }}
+          path: desktop/hands/win/proof/out/*.jpg
