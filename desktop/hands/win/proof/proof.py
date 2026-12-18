@@ -90,7 +90,7 @@ check(part("work")[0], "Notepad worked in behind the person")
 
 calc = app("calculator")
 if calc:
-    print("== Calculator", calc); h.q(op="allow", apps=[calc]); print("     open", slim(h.a("open", app=calc))); k = h.win(); time.sleep(1.5); b, away = part("open"); print("     opened behind the person:", b)
+    print("== Calculator", calc); h.q(op="allow", apps=[calc]); print("     open", slim(h.a("open", app=calc))); k = h.win(); time.sleep(1.5); check(part("open")[0], "Calculator opened behind the person")
     if k:
         r = look(h, k, "calculator")
         show(r, 40)
@@ -99,7 +99,7 @@ if calc:
         r = look(h, k, "calculator2"); check(any("42" in i.get("l", "") for i in r.get("items", [])), "Calculator shows 42")
     check(part("work")[0], "Calculator worked in behind the person"); subprocess.run(["taskkill", "/F", "/IM", "CalculatorApp.exe"], capture_output=True)
 print("== Command Prompt"); h.q(op="allow", apps=[cmd]); check(not h.a("open", app=cmd)["ok"], "no terminal without its own yes"); h.q(op="allow", apps=[cmd], strong=True)
-print("     open", slim(h.a("open", app=cmd))); k = h.win(); part("open")
+print("     open", slim(h.a("open", app=cmd))); k = h.win(); check(part("open")[0], "Command Prompt opened behind the person"); check(bool(k), "the command window can be used")
 if k:
     r = look(h, k, "cmd"); show(r, 8); f = next((i for i in r.get("items", []) if i["r"] in ("textarea", "textfield", "document")), None)
     if f:

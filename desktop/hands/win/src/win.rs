@@ -220,7 +220,7 @@ fn rect(w: HWND) -> RECT {
 fn size(r: &RECT) -> (i32, i32) {
     (r.right - r.left, r.bottom - r.top)
 }
-fn top_windows() -> Vec<HWND> {
+fn every_window() -> Vec<HWND> {
     unsafe extern "system" fn each(w: HWND, l: LPARAM) -> BOOL {
         unsafe { (*(l.0 as *mut Vec<HWND>)).push(w) };
         true.into()
@@ -229,6 +229,14 @@ fn top_windows() -> Vec<HWND> {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut v as *mut _ as isize));
     }
+    v
+}
+/// The command window of a process just started, also while it is hidden.
+fn console_of(pid: u32) -> Option<HWND> {
+    every_window().into_iter().find(|w| console(*w) && pid_of(*w) == pid)
+}
+fn top_windows() -> Vec<HWND> {
+    let mut v = every_window();
     v.retain(|w| unsafe {
         let mut cloak = 0u32;
         let _ = DwmGetWindowAttribute(*w, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut _, 4);
@@ -348,18 +356,34 @@ impl Hands {
                 let mut x = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(f.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
                 ShellExecuteExW(&mut x).map_err(|e| format!("Windows did not open it: {}", clip(&e.message(), 100)))?;
             } else {
-                // a command window in the classic console: else Windows may start its Terminal app instead, in front and outside what was picked
-                let console = ["cmd", "powershell", "pwsh"].contains(&base(id).as_str()).then(|| format!("{}\\System32\\conhost.exe", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into())));
-                let (exe, mut line) = match &console {
-                    Some(c) => (wide(c), wide(&format!("\"{c}\" \"{id}\""))),
-                    None => (wide(id), wide(&format!("\"{id}\""))),
-                };
+                // a command window starts hidden and is then shown without the focus: else Windows may start its Terminal app instead, in front and
+                // outside what was picked, and a command window that has the front cannot be sent back
+                let hidden = ["cmd", "powershell", "pwsh"].contains(&base(id).as_str());
+                let (exe, mut line) = (wide(id), wide(&format!("\"{id}\"")));
                 let dir = wide(&std::path::Path::new(id).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-                let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: SW_SHOWNOACTIVATE.0 as u16, ..Default::default() };
+                let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE }.0 as u16, ..Default::default() };
                 let mut pi = PROCESS_INFORMATION::default();
                 CreateProcessW(PCWSTR(exe.as_ptr()), Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP | CREATE_DEFAULT_ERROR_MODE, None, PCWSTR(dir.as_ptr()), &si, &mut pi)
                     .map_err(|e| if e.code() == ERROR_ELEVATION_REQUIRED.to_hresult() { "that app only runs as administrator: it stays out of reach".to_string() } else { format!("Windows did not open it: {}", clip(&e.message(), 100)) })?;
                 let _ = CloseHandle(pi.hThread);
+                if hidden {
+                    let end = Instant::now() + Duration::from_secs(5);
+                    let mut w = console_of(pi.dwProcessId);
+                    while w.is_none() && Instant::now() < end {
+                        nap(60);
+                        w = console_of(pi.dwProcessId);
+                    }
+                    match w {
+                        Some(w) => {
+                            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+                        }
+                        None => {
+                            let _ = TerminateProcess(pi.hProcess, 1); // never leave one running out of sight
+                            let _ = CloseHandle(pi.hProcess);
+                            return no("Windows did not show that command window: ask the person to open it");
+                        }
+                    }
+                }
                 let _ = CloseHandle(pi.hProcess);
             }
         }
@@ -375,6 +399,7 @@ impl Hands {
         }
         Ok(match (ready, stole) {
             (0, _) => json!({"note": "it was started but shows no new window yet: call windows in a moment, or ask the person"}),
+            (_, true) if opened(front(), id) => json!({"note": "it came to the front and Windows did not let it be sent back: tell the person"}),
             (_, true) => json!({"note": "it came to the front for a moment; the person has their window back"}),
             _ => json!({}),
         })
