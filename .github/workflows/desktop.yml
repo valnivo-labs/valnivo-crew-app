@@ -111,7 +111,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
           echo "note=$NOTE" >> "$GITHUB_OUTPUT"
-      # The README promised a build provenance attestation for every released file, but no step made one.
+      # the README promised a build provenance attestation for every released file, but no step made one.
       # This signs each file in dist/ (installers, updater files, fixed-name copies, latest.json) before it is published.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

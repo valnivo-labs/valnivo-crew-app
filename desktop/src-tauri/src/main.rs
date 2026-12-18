@@ -15,7 +15,7 @@ use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use valnivo_console::look::{Look, PAGE_SCRIPT};
 use tauri_plugin_opener::OpenerExt;
 
-const HOME: &str = "https://crew.valnivo.eu/";   // the crew app's address; "/" is the app signed in, the public site signed out
+const HOME: &str = "https://crew.valnivo.eu/";   // the crew app moved here. 4 Dec: "/" is the app signed in, the public site signed out
 
 /// Pages that stay in the app window: the Console itself and Valnivo's own hosts (the shared desktop view); local schemes
 /// the page uses for downloads and previews.
@@ -30,7 +30,7 @@ fn stays_inside(url: &Url) -> bool {
 /// The paths of the control service the page may reach through the app (= the routes in control.rs serve).
 const HELPER_PATHS: [&str; 8] = ["/health", "/state", "/act", "/hands", "/hands/ask", "/hands/on", "/hands/start", "/hands/stop"];
 
-/// On macOS the app's web engine (WebKit) blocks an https page from calling http://127.0.0.1 (mixed content), so Give
+/// on macOS the app's web engine (WebKit) blocks an https page from calling http://127.0.0.1 (mixed content), so Give
 /// control never reached the built-in helper. Inside the app the page hands the call to the app instead; the app forwards it to its
 /// own control service on loopback, unchanged, with the window's real origin (taken from the window, never from the page), so the
 /// service applies exactly the same checks (origin, the grant's pass, the action rules) as for a browser.
@@ -60,7 +60,7 @@ fn forward(origin: &str, path: &str, body: Option<String>) -> Result<(u16, Strin
     }
 }
 
-/// A meeting's call (Jitsi) does not hold inside the app's web view (WebKit): it reloaded every 20 s and
+/// a meeting's call (Jitsi) does not hold inside the app's web view (WebKit): it reloaded every 20 s and
 /// left people muted. The meeting page asks the app to open that meeting in the normal browser instead. Only a meeting number goes
 /// in, only Valnivo Crew's own page may ask, and only the meeting page's address on crew.valnivo.eu comes out: never any other URL.
 #[tauri::command]
@@ -76,7 +76,7 @@ fn meeting_url(id: u64) -> Option<String> {
     (1..=1_000_000_000).contains(&id).then(|| format!("https://crew.valnivo.eu/#/console/meet/{id}"))
 }
 
-/// The title bar follows the theme picked in Crew. The page (PAGE_SCRIPT) says "light" or "dark"; the app sets the
+/// the title bar follows the theme picked in Crew. The page (PAGE_SCRIPT) says "light" or "dark"; the app sets the
 /// window frame and background to match and keeps the word for the next start, so the frame opens in the right colour.
 /// Only Valnivo Crew's own site may ask; nothing but those two words goes in.
 #[tauri::command]

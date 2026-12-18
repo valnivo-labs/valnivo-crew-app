@@ -5,6 +5,7 @@
   html,body{margin:0;height:100%;background:#15171c;color:#f2f3f5;font:13px/1.35 -apple-system,system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:default}
   .b{height:100%;box-sizing:border-box;display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #3a3f4a}
   .b.q{flex-direction:column;align-items:stretch;justify-content:space-between;border-color:#ffb454}
+  .b.m{background:#8a1c14;border-color:#ff8a7a} .b.m .d{background:#fff} .b.m .s{color:#ffd9d3}
   .d{width:9px;height:9px;border-radius:50%;background:#7ee0a1;flex:none;animation:p 1.6s ease-in-out infinite}
   @keyframes p{50%{opacity:.3}}
   @media (prefers-reduced-motion:reduce){.d{animation:none}}
@@ -18,10 +19,10 @@
 <body><div class="b" id="b" role="status"></div>
 <script>
   // the small window while an agent works side by side (hands.rs). Its links go to crew-hands.invalid: the app catches them, nothing leaves.
-  var q = new URLSearchParams(location.search), who = q.get("who") || "A crew agent", hold = Number(q.get("hold")) || 0, b = document.getElementById("b"), l = (navigator.language || "en").slice(0, 2);
-  var T = {en: ["{n} works in {a}", "Until {t}", "Stop", "{n} is waiting for you:", "Go ahead", "Don't"], fr: ["{n} travaille dans {a}", "Jusqu'à {t}", "Arrêter", "{n} vous attend :", "Continuer", "Non"],
-    es: ["{n} trabaja en {a}", "Hasta las {t}", "Parar", "{n} te espera:", "Adelante", "No"], de: ["{n} arbeitet in {a}", "Bis {t}", "Stopp", "{n} wartet auf Sie:", "Weitermachen", "Nein"]}[l] || null;
-  T = T || ["{n} works in {a}", "Until {t}", "Stop", "{n} is waiting for you:", "Go ahead", "Don't"];
+  var q = new URLSearchParams(location.search), who = q.get("who") || "A crew agent", real = Number(q.get("real")) || 0, hold = Number(q.get("hold")) || 0, b = document.getElementById("b"), l = (navigator.language || "en").slice(0, 2);
+  var T = {en: ["{n} works in {a}", "Until {t}", "Stop", "{n} is waiting for you:", "Go ahead", "Don't", "your apps", "Until you stop it", "does not ask", "{n} is using your mouse and keyboard", "Move the mouse to take it back"], fr: ["{n} travaille dans {a}", "Jusqu'à {t}", "Arrêter", "{n} vous attend :", "Continuer", "Non", "vos apps", "Jusqu'à votre arrêt", "ne demande pas", "{n} utilise votre souris et votre clavier", "Bougez la souris pour la reprendre"],
+    es: ["{n} trabaja en {a}", "Hasta las {t}", "Parar", "{n} te espera:", "Adelante", "No", "tus apps", "Hasta que lo pares", "no pregunta", "{n} usa tu ratón y tu teclado", "Mueve el ratón para recuperarlo"], de: ["{n} arbeitet in {a}", "Bis {t}", "Stopp", "{n} wartet auf Sie:", "Weitermachen", "Nein", "Ihren Apps", "Bis Sie es stoppen", "fragt nicht", "{n} benutzt Ihre Maus und Tastatur", "Bewegen Sie die Maus, um sie zurückzunehmen"]};
+  T = T[l] || T.en;
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
   function btn(cls, text, to) { var a = el("a", cls, text); a.href = "https://crew-hands.invalid/" + to; a.draggable = false; return a; }
   if (hold) {
@@ -29,7 +30,8 @@
     var t = el("div", "t"); t.appendChild(el("b", "", T[3].replace("{n}", who))); t.appendChild(el("span", "w", q.get("what") || "")); b.appendChild(t);
     var r = el("div", "r"); r.appendChild(btn("y", T[4], "yes/" + hold)); r.appendChild(btn("", T[5], "no/" + hold)); r.appendChild(btn("", T[2], "stop")); b.appendChild(r);
   } else {
-    b.appendChild(el("span", "d")); var x = el("div", "t"), m = T[0].replace("{n}", who).replace("{a}", q.get("apps") || ""); var h = el("b", "", m); h.title = m; x.appendChild(h);
-    if (q.get("until")) x.appendChild(el("span", "s", T[1].replace("{t}", q.get("until")))); b.appendChild(x); b.appendChild(btn("", T[2], "stop"));
+    if (real) b.className = "b m";
+    b.appendChild(el("span", "d")); var x = el("div", "t"), m = real ? T[9].replace("{n}", who) : T[0].replace("{n}", who).replace("{a}", q.get("all") ? T[6] : q.get("apps") || ""); var h = el("b", "", m); h.title = m; x.appendChild(h);
+    x.appendChild(el("span", "s", real ? T[10] : (q.get("until") ? T[1].replace("{t}", q.get("until")) : T[7]) + (q.get("quiet") ? " · " + T[8] : ""))); b.appendChild(x); b.appendChild(btn("", T[2], "stop"));
   }
 </script></body></html>

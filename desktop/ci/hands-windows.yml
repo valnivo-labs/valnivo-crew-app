@@ -36,3 +36,60 @@ jobs:
         with:
           name: proof-${{ matrix.os }}
           path: desktop/hands/win/proof/out/*.jpg
+  stop:
+    # the app's own code with crew-hands, against a stand-in for Crew: Stop from Crew and in the app
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            desktop/hands/win
+            desktop/src-tauri
+      - name: Build
+        run: |
+          (cd desktop/hands/win && cargo build --release)
+          mkdir -p desktop/src-tauri/binaries && cp desktop/hands/win/target/release/crew-hands.exe desktop/src-tauri/binaries/crew-hands-x86_64-pc-windows-msvc.exe
+          cd desktop/src-tauri && cargo test --no-run 2>&1 | tee ../../build.txt
+      - name: Stop
+        run: |
+          t=$(grep -E 'Executable unittests src.main' build.txt | sed -E 's/.*\((.*)\).*/\1/' | tr '\\' '/'); test -n "$t"
+          PYTHONIOENCODING=utf-8 python -u desktop/hands/win/proof/stop.py "$(cygpath -w "$PWD/desktop/hands/win/target/release/crew-hands.exe")" "$(cygpath -w "$PWD/desktop/src-tauri/$t")"
+  installer:
+    # the whole app as an installer (nothing is released): installed silently, then asked whether side by side answers
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            desktop/hands/win
+            desktop/src-tauri
+      - name: Build the installer
+        shell: bash
+        working-directory: desktop
+        run: npm ci && npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Install it and ask it
+        shell: pwsh
+        run: |
+          $s = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          $s.Name; Start-Process $s.FullName -ArgumentList '/S' -Wait
+          $h = Get-ChildItem $env:LOCALAPPDATA, 'C:\Program Files' -Recurse -Filter crew-hands.exe -ErrorAction SilentlyContinue | Where-Object FullName -notmatch 'target' | Select-Object -First 1
+          if (-not $h) { throw 'crew-hands.exe is not installed' }
+          $a = '{"op":"status"}' | & $h.FullName; $a; if ($a -notmatch 'accessibility') { throw 'crew-hands does not answer' }
+          $app = Get-ChildItem $h.DirectoryName -Filter *.exe | Where-Object { $_.Name -notmatch 'crew-hands|uninstall' } | Select-Object -First 1
+          $p = Start-Process $app.FullName -PassThru; Start-Sleep 12
+          if ($p.HasExited) { throw "the app ended with $($p.ExitCode)" }
+          "version $((Get-Item $app.FullName).VersionInfo.ProductVersion)"
+          $r = Invoke-RestMethod 'http://127.0.0.1:47614/hands' -Headers @{ Origin = 'https://crew.valnivo.eu' } -TimeoutSec 20
+          "ok=$($r.ok) more=$($r.more) os=$($r.os) apps=$($r.apps.Count)"; Stop-Process -Id $p.Id -Force
+          if ($r.ok -ne 1) { throw 'the installed app does not answer for side by side' }

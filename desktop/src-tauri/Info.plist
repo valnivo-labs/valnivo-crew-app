@@ -6,5 +6,7 @@
   <string>Valnivo Crew listens while you hold the mic button, so you can talk to your agents.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Valnivo Crew turns what you say into a message for your agent.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Valnivo Crew saves documents, reads and fills cells, and renames or moves files, only in apps you gave control of and only while that lasts.</string>
 </dict>
 </plist>

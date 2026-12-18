@@ -1,4 +1,4 @@
-//! Side by side, while the person goes on working and without a shared screen: an agent works in
+//! Side by side: an agent works in
 //! apps the person picked, in the background, on macOS and Windows. The page gives the app a grant's pass once; from then on the app asks Crew for work
 //! itself (POST /api/screen/app, outgoing only), so no screen share and no open chat tab is needed.
 //!
@@ -8,7 +8,7 @@
 //! whole time: who works in which apps, until when, Stop, and the question before something is sent, deleted, paid or allowed.
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,21 @@ pub struct Live {
     pub at: String,
     pub apps: Vec<(String, String)>,
     pub hold: Option<(u64, String)>,
+    /// every app; and no questions before send / delete / pay / allow: both the person's choice, for this grant only
+    pub all: bool,
+    pub quiet: bool,
+    /// the agent has the real mouse and keyboard right now (after the person's yes)
+    pub real: bool,
+}
+/// What the person chose at Start.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setup {
+    pub apps: Vec<(String, String)>,
+    pub strong: bool,
+    pub all: bool,
+    pub quiet: bool,
+    /// the end as a clock time, "" = until they stop it
+    pub at: String,
 }
 /// How it ended last time: "" (not yet), "stopped", "over", "ended" (Crew ended it: stopped elsewhere, given again), "lost" (Crew does not know the grant: it restarted), "offline", "broken".
 type Ended = Mutex<&'static str>;
@@ -37,31 +52,37 @@ type OnChange = Arc<dyn Fn(Option<Live>) + Send + Sync>;
 
 struct Worker {
     child: Arc<Mutex<Child>>,
-    stdin: ChildStdin,
     lines: mpsc::Receiver<Value>,
     n: u64,
 }
 impl Worker {
     fn start(bin: &PathBuf) -> Result<Worker, String> {
+        Worker::start_with(bin, |_| {})
+    }
+    /// `event` hears what the program says by itself: {"event": "real", "on": false} when the real mouse went back to the person.
+    fn start_with(bin: &PathBuf, event: impl Fn(Value) + Send + 'static) -> Result<Worker, String> {
         let mut c = Command::new(bin);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // no console window
         let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
             .map_err(|_| "this needs macOS 14 or newer".to_string())?;
-        let stdin = child.stdin.take().ok_or("no pipe")?;
         let out = child.stdout.take().ok_or("no pipe")?;
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for l in BufReader::new(out).lines() {
                 let Ok(l) = l else { break };
-                if let Ok(v) = serde_json::from_str(&l) {
+                if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                    if v.get("event").is_some() {
+                        event(v);
+                        continue;
+                    }
                     if tx.send(v).is_err() {
                         break;
                     }
                 }
             }
         });
-        Ok(Worker { child: Arc::new(Mutex::new(child)), stdin, lines, n: 0 })
+        Ok(Worker { child: Arc::new(Mutex::new(child)), lines, n: 0 })
     }
     fn ask(&mut self, m: Value, wait: Duration) -> Result<Value, String> {
         self.ask_while(m, wait, || true)
@@ -70,7 +91,7 @@ impl Worker {
     fn ask_while(&mut self, mut m: Value, wait: Duration, go_on: impl Fn() -> bool) -> Result<Value, String> {
         self.n += 1;
         m["id"] = json!(self.n);
-        self.stdin.write_all(format!("{m}\n").as_bytes()).and_then(|_| self.stdin.flush()).map_err(|_| "the helper ended".to_string())?;
+        lock(&self.child).stdin.as_mut().ok_or("the helper ended")?.write_all(format!("{m}\n").as_bytes()).map_err(|_| "the helper ended".to_string())?;
         let end = Instant::now() + wait;
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -123,7 +144,7 @@ impl Hands {
         let apps = w.ask(json!({"op": "apps"}), Duration::from_secs(8));
         let (Ok(st), Ok(apps)) = (st, apps) else { return json!({"ok": 0, "why": "old_macos"}) };
         let live = self.now();
-        json!({"ok": 1, "accessibility": st["accessibility"], "pictures": st["pictures"], "apps": apps["apps"], "os": std::env::consts::OS, "on": live.is_some(), "ended": *lock(&self.ended)})
+        json!({"ok": 1, "more": 1, "accessibility": st["accessibility"], "pictures": st["pictures"], "apps": apps["apps"], "os": std::env::consts::OS, "on": live.is_some(), "ended": *lock(&self.ended)})
     }
     /// The cheap look while it runs: no program is started for it.
     pub fn brief(&self) -> Value {
@@ -134,48 +155,60 @@ impl Hands {
     }
 
     /// Start on a grant: Crew must know the pass first (its first answer names the agent and the time left).
-    pub fn start(self: &Arc<Self>, crew: Crew, apps: Vec<(String, String)>, strong: bool, at: String) -> Result<(), String> {
+    pub fn start(self: &Arc<Self>, crew: Crew, set: Setup) -> Result<(), String> {
         let bin = self.bin.clone().ok_or("no_worker")?;
-        if apps.is_empty() {
+        if set.apps.is_empty() && !set.all {
             return Err("apps".into());
         }
         let _one = lock(&self.starting);
         self.end("");
         let was = self.gen.load(Ordering::SeqCst);
-        let mut w = Worker::start(&bin)?;
+        let gen = was + 1;
+        let me = self.clone();
+        let told = crew.clone();
+        let mut w = Worker::start_with(&bin, move |e| {
+            if e["event"] == json!("real") {
+                let on = e["on"] == json!(true);
+                me.change(gen, |l| l.real = on);
+                let c = told.clone(); // Crew takes no approval while the agent has the real mouse
+                std::thread::spawn(move || c(json!({"op": "on", "real": on}), 5));
+            }
+        })?;
         let st = w.ask(json!({"op": "status"}), Duration::from_secs(8))?;
         if st["accessibility"] != json!(true) || st["pictures"] != json!(true) {
             return Err("permission".into());
         }
-        let ids: Vec<&String> = apps.iter().map(|a| &a.0).collect();
-        if w.ask(json!({"op": "allow", "apps": ids, "strong": strong}), Duration::from_secs(8))?["allowed"].as_u64().unwrap_or(0) == 0 {
-            return Err("apps".into());
-        }
-        let first = match crew(json!({"op": "next", "wait": 0}), 10) {
+        let first = match crew(json!({"op": "next", "wait": 0, "more": 1}), 10) {
             Ok((200, v)) if v["ok"] == json!(1) => v,
             Ok(_) => return Err("pass".into()),
             Err(_) => return Err("offline".into()),
         };
-        let gen = was + 1;
+        // not to be asked counts only when the person's page and Crew both say so
+        let quiet = set.quiet && first["quiet"] == json!(true);
+        let all = set.all && first["all"] == json!(true);
+        let ids: Vec<&String> = set.apps.iter().map(|a| &a.0).collect();
+        if w.ask(json!({"op": "allow", "apps": ids, "strong": set.strong, "all": all, "quiet": quiet}), Duration::from_secs(8))?["allowed"].as_u64().unwrap_or(0) == 0 {
+            return Err("apps".into());
+        }
         if self.gen.compare_exchange(was, gen, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return Err("stopped".into()); // Stop was pressed while it was starting
         }
         let agent: String = first["agent"].as_str().unwrap_or("A crew agent").chars().filter(|c| !c.is_control()).take(60).collect();
-        let until = Instant::now() + Duration::from_millis(first["left_ms"].as_u64().unwrap_or(0).min(4 * 3600 * 1000) + 5_000);
+        let until = Instant::now() + Duration::from_millis(first["left_ms"].as_u64().unwrap_or(0).min(366 * 24 * 3600 * 1000) + 5_000);
         *lock(&self.child) = Some((gen, w.child.clone()));
         *lock(&self.crew) = Some(crew.clone());
         *lock(&self.ended) = "";
-        let live = Live { gen, agent, at, apps, hold: None };
+        let live = Live { gen, agent, at: set.at, apps: set.apps, all, quiet, ..Default::default() };
         *lock(&self.live) = Some(live.clone());
         (self.on_change)(Some(live));
         let me = self.clone();
         std::thread::spawn(move || {
             let why = me.run(gen, &mut w, &crew, first, until);
+            if me.gen.load(Ordering::SeqCst) == gen {
+                me.end(why); // before the program is ended below: it lets go of the mouse and gives the person their window back
+            }
             lock(&me.child).take_if(|p| p.0 == gen);
             drop(w);
-            if me.gen.load(Ordering::SeqCst) == gen {
-                me.end(why);
-            }
         });
         Ok(())
     }
@@ -193,7 +226,7 @@ impl Hands {
                 Some(v) => v,
                 None => {
                     let shows = self.now().and_then(|l| l.hold).map_or(0, |h| h.0);
-                    match crew(json!({"op": "next", "hold": shows}), 40) {
+                    match crew(json!({"op": "next", "hold": shows, "more": 1}), 40) {
                         Ok((200, v)) => v,
                         Ok((404, v)) => return ended_as(&v),
                         _ => {
@@ -207,7 +240,7 @@ impl Hands {
                 }
             };
             heard = Instant::now();
-            let hold = v["hold"]["id"].as_u64().map(|id| (id, v["hold"]["what"].as_str().unwrap_or("").chars().take(300).collect::<String>()));
+            let hold = v["hold"]["id"].as_u64().map(|id| (id, v["hold"]["what"].as_str().unwrap_or("").chars().take(500).collect::<String>()));
             self.show(gen, hold);
             let Some(id) = v["job"]["id"].as_u64() else { continue };
             if self.gen.load(Ordering::SeqCst) != gen {
@@ -246,15 +279,17 @@ impl Hands {
         }
     }
     fn show(&self, gen: u64, hold: Option<(u64, String)>) {
+        self.change(gen, |l| l.hold = hold);
+    }
+    /// Change what the small window shows, and draw it again if that is something new.
+    fn change(&self, gen: u64, f: impl FnOnce(&mut Live)) {
         let changed = {
             let mut l = lock(&self.live);
-            match l.as_mut() {
-                Some(x) if x.gen == gen && x.hold != hold => {
-                    x.hold = hold;
-                    Some(x.clone())
-                }
-                _ => None,
-            }
+            l.as_mut().filter(|x| x.gen == gen).and_then(|x| {
+                let was = x.clone();
+                f(x);
+                (*x != was).then(|| x.clone())
+            })
         };
         if changed.is_some() {
             (self.on_change)(changed);
@@ -263,20 +298,27 @@ impl Hands {
 
     /// End it here, and tell Crew. `why` as in Ended; "" = only to make room for a new start.
     pub fn end(&self, why: &'static str) {
-        let was = lock(&self.live).take();
+        let was = {
+            let mut l = lock(&self.live);
+            if !why.is_empty() && (l.is_some() || why == "stopped") {
+                *lock(&self.ended) = why; // together with the end itself; the person's Stop is the reason, also when Crew's answer came first
+            }
+            l.take()
+        };
         self.gen.fetch_add(1, Ordering::SeqCst);
         if let Some((_, c)) = lock(&self.child).take() {
-            let _ = lock(&c).kill();
+            let mut c = lock(&c);
+            // it lets go of the mouse, closes a menu and ends by itself when its input closes; it has a moment for that
+            drop(c.stdin.take());
+            let end = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < end && matches!(c.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = c.kill();
         }
         let crew = lock(&self.crew).take();
         if was.is_none() {
-            if why == "stopped" {
-                *lock(&self.ended) = why; // the person's Stop is the reason, also when Crew's answer came first
-            }
             return;
-        }
-        if !why.is_empty() {
-            *lock(&self.ended) = why;
         }
         (self.on_change)(None);
         if let Some(c) = crew.filter(|_| why != "lost" && why != "ended") {
@@ -344,7 +386,7 @@ pub fn badge_url(l: &Live) -> String {
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let names = l.apps.iter().map(|a| if a.1.is_empty() { a.0.as_str() } else { a.1.as_str() }).collect::<Vec<_>>().join(", ");
     let (id, what) = l.hold.clone().unwrap_or_default();
-    format!("hands.html?who={}&apps={}&until={}&hold={id}&what={}", enc(&l.agent), enc(&names), enc(&l.at), enc(&what))
+    format!("hands.html?who={}&apps={}&until={}&hold={id}&what={}{}{}{}", enc(&l.agent), enc(&names), enc(&l.at), enc(&what), if l.all { "&all=1" } else { "" }, if l.quiet { "&quiet=1" } else { "" }, if l.real { "&real=1" } else { "" })
 }
 #[derive(Debug, PartialEq)]
 pub enum Press {
@@ -407,6 +449,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    /// One at a time: a helper started in the same moment by another test can hold this one's input open.
+    static ONE: Mutex<()> = Mutex::new(());
     /// A stand-in for crew-hands: a shell script that answers like it.
     fn fake(dir: &str, slow: bool) -> PathBuf {
         let d = std::env::temp_dir().join(format!("crew-hands-{}-{dir}", std::process::id()));
@@ -426,6 +470,7 @@ mod tests {
 
     #[test]
     fn takes_work_answers_it_and_stops() {
+        let _one = lock(&ONE);
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let shown = Arc::new(AtomicUsize::new(0));
         let (s2, n2) = (seen.clone(), shown.clone());
@@ -440,7 +485,7 @@ mod tests {
                 _ => { std::thread::sleep(Duration::from_millis(60)); json!({"ok": 1, "job": null, "hold": {"id": 9, "what": "the Send button"}}) }
             }))
         });
-        h.start(crew, notes(), false, "16:05".into()).unwrap();
+        h.start(crew, Setup { apps: notes(), at: "16:05".into(), ..Default::default() }).unwrap();
         assert!(until(|| h.now().is_some_and(|l| l.hold == Some((9, "the Send button".into())) && l.agent == "ava")));
         assert!(seen.lock().unwrap().iter().any(|b| b["op"] == json!("done") && b["id"] == json!(7) && b["r"]["note"] == json!("did it") && b["r"].get("id").is_none()));
         assert!(seen.lock().unwrap().iter().any(|b| b["op"] == json!("next") && b["hold"] == json!(9)), "it says which question it shows");
@@ -452,12 +497,32 @@ mod tests {
         assert!(shown.load(Ordering::SeqCst) >= 3);
     }
     #[test]
+    fn no_questions_only_when_the_page_and_crew_both_say_so_and_the_real_mouse_shows() {
+        let _one = lock(&ONE);
+        let d = std::env::temp_dir().join(format!("crew-hands-{}-g", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("hands.sh");
+        std::fs::write(&p, "#!/bin/bash\nwhile IFS= read -r l; do id=$(echo \"$l\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\ncase \"$l\" in *'\"op\":\"act\"'*) echo '{\"event\":\"real\",\"on\":true}';; esac; echo \"{\\\"id\\\":$id,\\\"accessibility\\\":true,\\\"pictures\\\":true,\\\"allowed\\\":1,\\\"ok\\\":true}\"; done\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let crew = |q: bool, a: bool| -> Crew { let n = AtomicUsize::new(0); Arc::new(move |_, _| { std::thread::sleep(Duration::from_millis(20)); Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000, "quiet": q, "all": a, "job": if n.fetch_add(1, Ordering::SeqCst) == 1 { json!({"id": 1, "act": {"kind": "take"}}) } else { Value::Null }}))) }) };
+        let set = Setup { apps: notes(), all: true, quiet: true, ..Default::default() };
+        let h = Hands::new(Some(p), |_| {});
+        h.start(crew(false, false), set.clone()).unwrap();
+        assert!(h.now().is_some_and(|l| !l.quiet && !l.all));
+        h.start(crew(true, true), set).unwrap();
+        assert!(h.now().is_some_and(|l| l.quiet && l.all));
+        assert!(until(|| h.now().is_some_and(|l| l.real)), "the small window says whose mouse it is");
+        h.end("stopped");
+    }
+    #[test]
     fn stop_ends_a_step_under_way_and_sends_nothing_after() {
+        let _one = lock(&ONE);
         let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
         let s2 = seen.clone();
         let h = Hands::new(Some(fake("b", true)), |_| {});
         let crew: Crew = Arc::new(move |b, _| { s2.lock().unwrap().push(b.clone()); Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000, "job": {"id": 1, "act": {"kind": "press"}}, "hold": null}))) });
-        h.start(crew, notes(), false, "".into()).unwrap();
+        h.start(crew, Setup { apps: notes(), ..Default::default() }).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
         h.end("stopped");
@@ -468,13 +533,14 @@ mod tests {
     }
     #[test]
     fn a_grant_crew_does_not_know_never_starts_and_one_taken_back_ends() {
+        let _one = lock(&ONE);
         let h = Hands::new(Some(fake("c", false)), |_| {});
-        assert_eq!(h.start(Arc::new(|_, _| Ok((404, json!({"ok": 0})))), notes(), false, "".into()), Err("pass".into()));
-        assert_eq!(h.start(Arc::new(|_, _| Err("x".into())), notes(), false, "".into()), Err("offline".into()));
-        assert_eq!(h.start(Arc::new(|_, _| Err("x".into())), vec![], false, "".into()), Err("apps".into()));
+        assert_eq!(h.start(Arc::new(|_, _| Ok((404, json!({"ok": 0})))), Setup { apps: notes(), ..Default::default() }), Err("pass".into()));
+        assert_eq!(h.start(Arc::new(|_, _| Err("x".into())), Setup { apps: notes(), ..Default::default() }), Err("offline".into()));
+        assert_eq!(h.start(Arc::new(|_, _| Err("x".into())), Setup::default()), Err("apps".into()));
         assert!(h.now().is_none());
         let n = AtomicUsize::new(0);
-        h.start(Arc::new(move |_, _| if n.fetch_add(1, Ordering::SeqCst) == 0 { Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000}))) } else { Ok((404, json!({"ok": 0}))) }), notes(), false, "".into()).unwrap();
+        h.start(Arc::new(move |_, _| if n.fetch_add(1, Ordering::SeqCst) == 0 { Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000}))) } else { Ok((404, json!({"ok": 0}))) }), Setup { apps: notes(), ..Default::default() }).unwrap();
         assert!(until(|| h.now().is_none()));
         assert_eq!(h.brief()["ended"], json!("lost"));
         h.end("stopped");
@@ -482,26 +548,43 @@ mod tests {
         assert_eq!(Hands::new(None, |_| {}).status(false)["why"], json!("no_worker"));
     }
     #[test]
+    fn a_grant_ended_in_crew_lets_the_helper_finish_by_itself() {
+        let _one = lock(&ONE);
+        let p = fake("g", false);
+        let mark = p.with_file_name("let-go");
+        let _ = std::fs::remove_file(&mark);
+        let body = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, format!("{body}\nsleep 0.2; touch '{}'\n", mark.display())).unwrap(); // its input closed: it lets go of the mouse, then ends
+        let h = Hands::new(Some(p), |_| {});
+        let n = AtomicUsize::new(0);
+        h.start(Arc::new(move |_, _| if n.fetch_add(1, Ordering::SeqCst) == 0 { Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000}))) } else { Ok((404, json!({"ok": 0, "why": "control taken back"}))) }), Setup { apps: notes(), ..Default::default() }).unwrap();
+        assert!(until(|| h.now().is_none() && mark.exists()), "it was killed before it could let go");
+    }
+    #[test]
     fn a_stop_elsewhere_ends_a_step_under_way() {
+        let _one = lock(&ONE);
         let h = Hands::new(Some(fake("d", true)), |_| {});
         let crew: Crew = Arc::new(|b, _| if b["op"] == json!("on") { Ok((404, json!({"ok": 0, "why": "control taken back"}))) } else { Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000, "job": {"id": 1, "act": {"kind": "press"}}, "hold": null}))) });
         let t = Instant::now();
-        h.start(crew, notes(), false, "".into()).unwrap();
+        h.start(crew, Setup { apps: notes(), ..Default::default() }).unwrap();
         assert!(until(|| h.now().is_none()) && t.elapsed() < Duration::from_secs(4));
         assert_eq!(h.brief()["ended"], json!("ended"));
     }
     #[test]
     fn a_stop_during_the_start_counts() {
+        let _one = lock(&ONE);
         let h = Hands::new(Some(fake("e", false)), |_| {});
         let h2 = h.clone();
         let crew: Crew = Arc::new(move |_, _| { h2.end("stopped"); Ok((200, json!({"ok": 1, "agent": "ava", "left_ms": 60000}))) });
-        assert_eq!(h.start(crew, notes(), false, "".into()), Err("stopped".into()));
+        assert_eq!(h.start(crew, Setup { apps: notes(), ..Default::default() }), Err("stopped".into()));
         assert!(h.now().is_none());
     }
     #[test]
     fn the_small_window() {
-        let l = Live { gen: 1, agent: "ava <b>".into(), at: "16:05".into(), apps: vec![("a".into(), "Notes".into()), ("b.c".into(), "".into())], hold: Some((4, "Send & go".into())) };
+        let _one = lock(&ONE);
+        let l = Live { gen: 1, agent: "ava <b>".into(), at: "16:05".into(), apps: vec![("a".into(), "Notes".into()), ("b.c".into(), "".into())], hold: Some((4, "Send & go".into())), ..Default::default() };
         assert_eq!(badge_url(&l), "hands.html?who=ava%20%3Cb%3E&apps=Notes%2C%20b%2Ec&until=16%3A05&hold=4&what=Send%20%26%20go");
+        assert!(badge_url(&Live { all: true, quiet: true, real: true, ..Default::default() }).ends_with("&all=1&quiet=1&real=1"));
         let p = |s: &str| press_of(&s.parse().unwrap());
         assert_eq!(p("https://crew-hands.invalid/stop"), Some(Press::Stop));
         assert_eq!(p("https://crew-hands.invalid/yes/4"), Some(Press::Decide(4, true)));
@@ -510,7 +593,13 @@ mod tests {
         assert_eq!(p("https://crew-hands.invalid/yes/x"), None);
         assert_eq!(apps_of(&json!([{"id": "com.apple.Notes", "name": "Notes"}, {"id": "../x y"}, 3])), notes());
     }
-    /// The whole way with the real crew-hands and a running Crew: CREW_LIVE="<origin> <pass> <app id>" VALNIVO_HANDS=<path> cargo test live -- --ignored
+}
+
+/// Apart from the tests above, which need small shell scripts: this one runs on Windows too.
+#[cfg(test)]
+mod live {
+    use super::*;
+    /// The whole way with the real crew-hands and a running Crew: CREW_LIVE="<origin> <pass> <app id>[,<app id>]" VALNIVO_HANDS=<path> cargo test live -- --ignored
     /// It ends when Crew ends the grant.
     #[test]
     #[ignore]
@@ -518,10 +607,14 @@ mod tests {
         let v = std::env::var("CREW_LIVE").unwrap();
         let p: Vec<&str> = v.split(' ').collect();
         let h = Hands::new(program(), |l| println!("window: {l:?}"));
-        h.start(crew_at(p[0], p[1]), vec![(p[2].into(), p[2].into())], std::env::var_os("CREW_STRONG").is_some(), "soon".into()).unwrap();
+        h.start(crew_at(p[0], p[1]), Setup { apps: p[2].split(',').map(|a| (a.into(), a.into())).collect(), strong: std::env::var_os("CREW_STRONG").is_some(), all: std::env::var_os("CREW_ALL").is_some(), quiet: std::env::var_os("CREW_QUIET").is_some(), at: "soon".into() }).unwrap();
         while h.now().is_some() {
-            std::thread::sleep(Duration::from_millis(200));
+            if std::env::var("CREW_STOP").is_ok_and(|f| std::path::Path::new(&f).exists()) {
+                h.end("stopped"); // what Stop in the app's window does
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        std::thread::sleep(Duration::from_secs(1)); // the app itself goes on running
         println!("ended: {}", h.brief()["ended"]);
     }
 }

@@ -1,4 +1,4 @@
-//! Give control, built into the app, so nobody has to install a separate helper.
+//! Give control, built into the app.
 //!
 //! A web page may not move the mouse or press keys; a native program on the computer may. The app is that program now: while it
 //! runs it answers the Console's chat on http://127.0.0.1:47614 with the same small protocol as desktop-helper/
@@ -106,7 +106,7 @@ pub fn mod_of(name: &str) -> Option<Key> {
     })
 }
 
-/// The stop corner: the top-left of the MAIN display only (its origin is 0,0 on macOS and Windows). Before, control ended by
+/// The stop corner: the top-left of the MAIN display only (its origin is 0,0 on macOS and Windows). control ended by
 /// itself. The old check (x <= 4 && y <= 4, no lower bound) also matched every point left of and above the main display, so a
 /// screen placed left/above it (negative coordinates) counted as "the corner" as soon as the agent clicked there.
 pub fn in_stop_corner(x: f64, y: f64) -> bool {
@@ -366,7 +366,7 @@ pub struct CtlState {
     pub mode: &'static str,
 }
 
-/// The on-screen warning that the screen is under the crew's control: a red banner window at the
+/// The on-screen warning: a red banner window at the
 /// top of the shared screen, above every window, that clicks pass through; it goes when control ends (or 15 s after its end time).
 pub fn state_of(v: &Value) -> Option<CtlState> {
     if v.get("on") != Some(&Value::Bool(true)) {
@@ -388,7 +388,7 @@ const BANNER: &str = "crew-control";
 const BANNER_W: f64 = 640.0;
 const BANNER_H: f64 = 44.0;
 
-/// The warning is on all the screens of the connected computer, not only the one the app is open on: one banner per
+/// The message is on all the screens of the connected computer, not only the one the app is open on: one banner per
 /// connected display (labels crew-control-0, -1, ...), each at the top centre of its own screen.
 fn close_banners(a: &AppHandle) {
     use tauri::Manager;
@@ -591,7 +591,7 @@ pub fn serve(port: u16, screens: impl Fn() -> Vec<Display> + Send + 'static, on_
                     let at: String = v["at"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(8).collect();
                     let hands = hands.clone();
                     std::thread::spawn(move || {
-                        let r = if pass_shape(&pass) { hands.start(crate::hands::crew_at(&o, &pass), crate::hands::apps_of(&v["apps"]), v["strong"] == json!(true), at) } else { Err("pass".into()) };
+                        let r = if pass_shape(&pass) { hands.start(crate::hands::crew_at(&o, &pass), crate::hands::Setup { apps: crate::hands::apps_of(&v["apps"]), strong: v["strong"] == json!(true), all: v["all"] == json!(true), quiet: v["quiet"] == json!(true), at }) } else { Err("pass".into()) };
                         respond(req, 200, match r { Ok(()) => json!({"ok": true}), Err(why) => json!({"ok": false, "why": why}) }, Some(&o), false);
                     });
                 }

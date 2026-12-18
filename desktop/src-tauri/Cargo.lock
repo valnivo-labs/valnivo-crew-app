@@ -5032,7 +5032,7 @@ dependencies = [
 
 [[package]]
 name = "valnivo-console"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "enigo",
  "getrandom 0.2.17",
