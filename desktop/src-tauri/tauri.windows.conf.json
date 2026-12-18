@@ -1,0 +1,4 @@
+{
+  "build": { "beforeBuildCommand": "node hands/win/build.mjs" },
+  "bundle": { "externalBin": ["binaries/crew-hands"] }
+}

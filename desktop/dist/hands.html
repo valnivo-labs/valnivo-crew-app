@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Valnivo Crew works side by side</title>
+<style>
+  html,body{margin:0;height:100%;background:#15171c;color:#f2f3f5;font:13px/1.35 -apple-system,system-ui,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;cursor:default}
+  .b{height:100%;box-sizing:border-box;display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #3a3f4a}
+  .b.q{flex-direction:column;align-items:stretch;justify-content:space-between;border-color:#ffb454}
+  .d{width:9px;height:9px;border-radius:50%;background:#7ee0a1;flex:none;animation:p 1.6s ease-in-out infinite}
+  @keyframes p{50%{opacity:.3}}
+  @media (prefers-reduced-motion:reduce){.d{animation:none}}
+  .t{flex:1;min-width:0} b,.s{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .s{color:#a9b0bd;font-size:12px}
+  .w{display:-webkit-box;-webkit-line-clamp:8;-webkit-box-orient:vertical;overflow:hidden}
+  .r{display:flex;gap:8px}
+  a{box-sizing:border-box;min-height:32px;display:inline-flex;align-items:center;justify-content:center;padding:0 14px;border-radius:8px;background:#2a2e37;color:#f2f3f5;text-decoration:none;font-weight:600;flex:none}
+  a.y{background:#ffb454;color:#15171c} .r a:last-child{margin-left:auto}
+  a:focus-visible{outline:2px solid #fff;outline-offset:2px}
+</style></head>
+<body><div class="b" id="b" role="status"></div>
+<script>
+  // the small window while an agent works side by side (hands.rs). Its links go to crew-hands.invalid: the app catches them, nothing leaves.
+  var q = new URLSearchParams(location.search), who = q.get("who") || "A crew agent", hold = Number(q.get("hold")) || 0, b = document.getElementById("b"), l = (navigator.language || "en").slice(0, 2);
+  var T = {en: ["{n} works in {a}", "Until {t}", "Stop", "{n} is waiting for you:", "Go ahead", "Don't"], fr: ["{n} travaille dans {a}", "Jusqu'à {t}", "Arrêter", "{n} vous attend :", "Continuer", "Non"],
+    es: ["{n} trabaja en {a}", "Hasta las {t}", "Parar", "{n} te espera:", "Adelante", "No"], de: ["{n} arbeitet in {a}", "Bis {t}", "Stopp", "{n} wartet auf Sie:", "Weitermachen", "Nein"]}[l] || null;
+  T = T || ["{n} works in {a}", "Until {t}", "Stop", "{n} is waiting for you:", "Go ahead", "Don't"];
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  function btn(cls, text, to) { var a = el("a", cls, text); a.href = "https://crew-hands.invalid/" + to; a.draggable = false; return a; }
+  if (hold) {
+    b.className = "b q"; b.setAttribute("role", "alert");
+    var t = el("div", "t"); t.appendChild(el("b", "", T[3].replace("{n}", who))); t.appendChild(el("span", "w", q.get("what") || "")); b.appendChild(t);
+    var r = el("div", "r"); r.appendChild(btn("y", T[4], "yes/" + hold)); r.appendChild(btn("", T[5], "no/" + hold)); r.appendChild(btn("", T[2], "stop")); b.appendChild(r);
+  } else {
+    b.appendChild(el("span", "d")); var x = el("div", "t"), m = T[0].replace("{n}", who).replace("{a}", q.get("apps") || ""); var h = el("b", "", m); h.title = m; x.appendChild(h);
+    if (q.get("until")) x.appendChild(el("span", "s", T[1].replace("{t}", q.get("until")))); b.appendChild(x); b.appendChild(btn("", T[2], "stop"));
+  }
+</script></body></html>

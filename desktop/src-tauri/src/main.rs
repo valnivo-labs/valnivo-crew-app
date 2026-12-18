@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod control;
+mod hands;
 mod signin;
 mod input_guard;
 mod vnb;
@@ -27,7 +28,7 @@ fn stays_inside(url: &Url) -> bool {
 }
 
 /// The paths of the control service the page may reach through the app (= the routes in control.rs serve).
-const HELPER_PATHS: [&str; 3] = ["/health", "/state", "/act"];
+const HELPER_PATHS: [&str; 8] = ["/health", "/state", "/act", "/hands", "/hands/ask", "/hands/on", "/hands/start", "/hands/stop"];
 
 /// Kabil 17 Nov: on macOS the app's web engine (WebKit) blocks an https page from calling http://127.0.0.1 (mixed content), so Give
 /// control never reached the built-in helper. Inside the app the page hands the call to the app instead; the app forwards it to its
@@ -133,7 +134,9 @@ fn main() {
         }))
         // Kabil 4 Dec: valnivo-crew:// links from the browser sign-in (src/signin.rs); after single_instance, which forwards them
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_window_state::Builder::default()
+            // the small windows over the desktop (side by side, Give control): the plugin would bring each new one to the front, into the person's typing
+            .with_filter(|label| !label.starts_with("crew-hands") && !label.starts_with("crew-control")).build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
