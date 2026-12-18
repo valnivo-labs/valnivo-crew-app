@@ -939,6 +939,22 @@ impl Hands {
                     self.typed.entry(key).or_default().push_str(&text);
                 }
                 let h = self.handle(&e, w);
+                if class_of(h) == "ConsoleWindowClass" {
+                    if kind == "fill" {
+                        return no("a command window has no field to fill: use type, then Return");
+                    }
+                    if front() == w {
+                        return no("the person is using that window right now: wait");
+                    }
+                    for c in text.encode_utf16() {
+                        unsafe { PostMessageW(Some(h), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }.map_err(|_| "that window does not take keys in the background".to_string())?;
+                    }
+                    let end = Instant::now() + Duration::from_millis(1200);
+                    while self.now_value(&e) == old && Instant::now() < end {
+                        nap(60);
+                    }
+                    return Ok(if self.now_value(&e) == old { json!({"note": "the window shows no change: look again"}) } else { json!({}) });
+                }
                 let set = unsafe { e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok().filter(|p| unsafe { p.CurrentIsReadOnly() }.is_ok_and(|b| !b.as_bool()));
                 let mut ok = false;
                 if let Some(p) = &set {

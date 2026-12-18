@@ -35,9 +35,15 @@ def show(r, n=25): print("     ", [(i["n"], i["r"], i.get("l", "")[:26], i.get("
 person = subprocess.Popen([sys.executable, "-c", "import tkinter as t;r=t.Tk();r.title('The person');r.geometry('420x300+560+420');e=t.Text(r);e.pack();e.focus_force();r.lift();r.attributes('-topmost',True)\ndef s():\n open(r'%s','w').write(e.get('1.0','end').strip());r.after(200,s)\ns();r.mainloop()" % os.path.join(out, "typed.txt")])
 time.sleep(2); mine = u.FindWindowW(None, "The person")
 def to_front():
-    u.keybd_event(0x87, 0, 0, 0); u.keybd_event(0x87, 0, 2, 0)      # this process may then choose the front (F24: no app uses it)
-    u.SetForegroundWindow(mine); time.sleep(.3)
-to_front(); print("person in front:", u.GetForegroundWindow() == mine)
+    for _ in range(20):
+        u.keybd_event(0x87, 0, 0, 0); u.keybd_event(0x87, 0, 2, 0)      # this process may then choose the front (F24: no app uses it)
+        u.SetForegroundWindow(mine); time.sleep(.15)
+        if u.GetForegroundWindow() == mine: return
+        f = u.GetForegroundWindow(); a, b = ctypes.windll.kernel32.GetCurrentThreadId(), u.GetWindowThreadProcessId(f, None)
+        u.AttachThreadInput(a, b, True); u.SetForegroundWindow(mine); u.AttachThreadInput(a, b, False); time.sleep(.15)
+        if u.GetForegroundWindow() == mine: return
+        u.SwitchToThisWindow(mine, True); time.sleep(.2)
+to_front(); check(u.GetForegroundWindow() == mine, "the stand-in for the person is in front: the focus results count")
 log = {"front": [], "mouse": 0, "clip": 0, "on": True}
 def watch():
     p, c, f = W.POINT(), u.GetClipboardSequenceNumber(), u.GetForegroundWindow(); u.GetCursorPos(ctypes.byref(p)); last = (p.x, p.y)
@@ -82,8 +88,9 @@ if calc:
     print("== Calculator", calc); h.q(op="allow", apps=[calc]); print("     open", slim(h.a("open", app=calc))); k = h.win(); time.sleep(1.5); b, away = part("open"); print("     opened behind the person:", b)
     if k:
         r = look(h, k, "calculator")
-        for n in ("Seven", "Multiply by", "Six", "Equals"):
-            i = find(r, n, "button"); print("     press", n, slim(h.a("press", window=k, ref=i["n"])) if i else "not found")
+        show(r, 40)
+        for n, o in (("Seven", "7"), ("Multiply by", "Multiply"), ("Six", "6"), ("Equals", "Equals")):
+            i = next((i for i in r.get("items", []) if i["r"] == "button" and i.get("l") in (n, o)), None); print("     press", n, slim(h.a("press", window=k, ref=i["n"])) if i else "not found")
         r = look(h, k, "calculator2"); check(any("42" in i.get("l", "") for i in r.get("items", [])), "Calculator shows 42")
     check(part("work")[0], "Calculator worked in behind the person"); subprocess.run(["taskkill", "/F", "/IM", "CalculatorApp.exe"], capture_output=True)
 print("== Command Prompt"); h.q(op="allow", apps=[cmd]); check(not h.a("open", app=cmd)["ok"], "no terminal without its own yes"); h.q(op="allow", apps=[cmd], strong=True)
@@ -158,7 +165,11 @@ if os.path.exists(ff):
     print("== Firefox"); h.q(op="allow", apps=[ff]); os.makedirs(os.path.join(out, "ff"), exist_ok=True)
     p = subprocess.Popen([ff, "-no-remote", "-profile", os.path.join(out, "ff"), "-width", "700", "-height", "560", "http://127.0.0.1:8791/mail.html"]); time.sleep(12); to_front(); part("the proof itself opened it"); k = h.win("proof", 15)
     if k: page("Firefox", h, k)
-    else: check(False, "Firefox: no window")
+    else:
+        check(False, "Firefox: no window")
+        subprocess.run(["powershell", "-NoProfile", "-Command", r"""Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes; $A=[System.Windows.Automation.AutomationElement]
+          foreach($w in $A::RootElement.FindAll('Children',[System.Windows.Automation.Condition]::TrueCondition)){ if($w.Current.ClassName -notlike 'Mozilla*'){continue}; 'WINDOW '+$w.Current.Name+' '+$w.Current.ClassName
+          $w.FindAll('Descendants',[System.Windows.Automation.Condition]::TrueCondition) | select -First 80 | % { $v=$null; $p=$null; if($_.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$p)){$v=$p.Current.Value}; '  '+$_.Current.ControlType.ProgrammaticName+' | '+$_.Current.Name+' | '+$_.Current.AutomationId+' | '+$v } }"""])
     check(part("work")[0], "Firefox worked in behind the person"); subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True); to_front(); part("closed")
 if len(sys.argv) > 2 and os.path.exists(sys.argv[2]):
     print("== Electron"); e = sys.argv[2]; h.q(op="allow", apps=[e], strong=True); main = os.path.join(out, "el"); os.makedirs(main, exist_ok=True)
