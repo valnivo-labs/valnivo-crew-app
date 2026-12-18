@@ -430,7 +430,9 @@ final class Hands {
         if str(e, "AXValue").trimmingCharacters(in: .whitespacesAndNewlines) != text.trimmingCharacters(in: .whitespacesAndNewlines) { note = "the field does not show exactly that text: check the picture" }
       }
     case "type":
-      let e = a["ref"] != nil || a["x"] != nil ? try target(a, s) : nil, text = a["text"] as? String ?? ""; try await aim(s, e, text: true)
+      let e = a["ref"] != nil || a["x"] != nil ? try target(a, s) : nil, text = a["text"] as? String ?? ""
+      if inList(s.win.app.bundleIdentifier ?? "", TERMS), text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) { throw No("one line at a time in a terminal: type it, then key=return") }      // a line break would run it
+      try await aim(s, e, text: true)
       if webby(s), let f = el(axApp(s.win.app), "AXFocusedUIElement"), !inPage(f), badAddress(str(f, "AXValue") + text) || badAddress(text) { throw No("only web addresses and searches go in the address bar") }
       if let h = try held(nil, item: e) { return h }
       if strong(s.win.app.bundleIdentifier ?? "") { typed[a["window"] as? String ?? "", default: ""] += text }

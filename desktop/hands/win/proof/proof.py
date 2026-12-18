@@ -105,8 +105,17 @@ if k:
     if f:
         x = h.a("type", window=k, ref=f["n"], text="echo crew"); check(x.get("held") is True and "echo crew" in x["label"] or not x["ok"] and "held" not in x, f"typing in a terminal is asked about, with the whole text: {slim(x)}")
         if x.get("held"): print("     after the yes", slim(h.a("type", window=k, ref=f["n"], text="echo crew", yes=x["label"])))
+        x = h.a("type", window=k, ref=f["n"], text="dir\n"); check("held" not in x and not x["ok"], f"a line break typed into a terminal is refused: {slim(x)}")
         x = h.a("key", window=k, ref=f["n"], key="return"); check(x.get("held") is True or not x["ok"], f"Return in a terminal is asked about: {slim(x)}")
-        if x.get("held"): print("     after the yes", slim(h.a("key", window=k, ref=f["n"], key="return", yes=x["label"]))); time.sleep(.6); r = look(h, k, "cmd2"); show(r, 4)
+        if x.get("held"): 
+            ran = lambda: next((i.get("v", "") for i in look(h, k, "cmd2").get("items", []) if i["r"] == f["r"]), "")
+            check("echo crew" in x["label"], f"the question shows the command: {x['label']!r}"); print("     after the yes", slim(h.a("key", window=k, ref=f["n"], key="return", yes=x["label"]))); time.sleep(.6)
+            v = ran(); check("\ncrew" in v.replace("\r", ""), f"the command ran once: {v[-120:]!r}")
+            def run(t):
+                x = h.a("type", window=k, ref=f["n"], text=t); h.a("type", window=k, ref=f["n"], text=t, yes=x.get("label", ""))
+                x = h.a("key", window=k, ref=f["n"], key="return"); h.a("key", window=k, ref=f["n"], key="return", yes=x.get("label", "")); return x
+            run("for /l %i in (1,1,900) do @echo a long line of old output number %i"); time.sleep(4); look(h, k, "cmd3"); x = run("echo after much output")
+            check("echo after much output" in x.get("label", ""), f"after a lot of output the question still shows the command: {slim(x)}")
 check(part("work")[0], "Command Prompt worked in behind the person")
 print("== File Explorer"); d = os.path.join(out, "crew folder"); os.makedirs(d, exist_ok=True); open(os.path.join(d, "test-a.txt"), "w").write("a"); open(os.path.join(d, "test-b.txt"), "w").write("b")
 ex = r"C:\Windows\explorer.exe"; h.q(op="allow", apps=[ex]); subprocess.Popen(["explorer.exe", d]); time.sleep(3); to_front(); part("the proof itself opened the folder"); k = h.win("crew folder")

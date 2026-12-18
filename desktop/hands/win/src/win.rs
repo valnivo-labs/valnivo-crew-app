@@ -71,7 +71,12 @@ fn pid_of(w: HWND) -> u32 {
 }
 /// The person's window back in front. Windows lets a background program do that only together with the thread that has the front now.
 fn give_back(w: HWND) {
+    let (began, took) = (ms(), front());
     for _ in 0..8 {
+        // the person switched meanwhile, or another window is in front by now: theirs stays
+        if LAST.load(Ordering::Relaxed) > began || front() != took || unsafe { IsHungAppWindow(took) }.as_bool() {
+            return;
+        }
         unsafe {
             let (me, now) = (GetCurrentThreadId(), GetWindowThreadProcessId(front(), None));
             let joined = now != 0 && now != me && AttachThreadInput(me, now, true).as_bool();
@@ -135,6 +140,10 @@ fn class_of(w: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(w, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+/// A command window, whatever program is in it: it can run anything.
+fn console(w: HWND) -> bool {
+    class_of(w) == "ConsoleWindowClass"
 }
 /// The process behind a window; Store apps sit in a frame of another program.
 fn owner(w: HWND) -> u32 {
@@ -402,6 +411,9 @@ impl Hands {
         if as_admin(owner(w)) || as_admin(pid_of(w)) {
             return no("that app runs as administrator: it stays out of reach");
         }
+        if console(w) && !strong(&a) {
+            return no("that is a command window, and the person did not allow those");
+        }
         if unsafe { IsIconic(w) }.as_bool() {
             return no("that window is minimized: ask the person to open it");
         }
@@ -430,7 +442,7 @@ impl Hands {
             if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                 return p.CurrentValue().map(|b| b.to_string()).unwrap_or_default();
             }
-            e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| p.DocumentRange()).and_then(|r| r.GetText(20_000)).map(|b| b.to_string()).unwrap_or_default()
+            e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| p.DocumentRange()).and_then(|r| r.GetText(2_000_000)).map(|b| b.to_string()).unwrap_or_default()
         }
     }
     /// The page a browser window shows ("" for an app without pages).
@@ -572,7 +584,9 @@ impl Hands {
                 o["l"] = json!(clip(&label, 120));
             }
             if !v.is_empty() && v != label {
-                o["v"] = json!(clip(&v, 160));
+                // of a command window the end counts
+                let tail = console(w).then(|| v.trim_end().chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect::<String>());
+                o["v"] = json!(tail.unwrap_or_else(|| clip(&v, 160)));
             }
             if unsafe { e.CachedIsEnabled() }.is_ok_and(|b| !b.as_bool()) {
                 o["off"] = json!(true);
@@ -735,7 +749,7 @@ impl Hands {
             }
             "fill" | "type" => {
                 let t = a["text"].as_str().unwrap_or("");
-                if terminal(app) {
+                if terminal(app) || console(w) {
                     return Some(format!("run: {t} (typed, without Return)")); // some programs act on single keys
                 }
                 if strong(app) && t.contains('\n') {
@@ -747,9 +761,9 @@ impl Hands {
                 }
             }
             "key" => {
-                let field = !terminal(app) && e.is_some_and(|e| self.is_field(e, !url.is_empty()));
+                let field = !terminal(app) && !console(w) && e.is_some_and(|e| self.is_field(e, !url.is_empty()));
                 if k == "return" || k == "enter" {
-                    if terminal(app) {
+                    if terminal(app) || console(w) {
                         must = true;
                         words = format!("run: {}", clip(e.map(|e| self.now_value(e)).unwrap_or_default().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(""), 3000));
                     } else {
@@ -918,6 +932,9 @@ impl Hands {
             }
             "fill" | "type" => {
                 let text = a["text"].as_str().unwrap_or("").replace("\r\n", "\n");
+                if (terminal(&app) || console(w)) && text.chars().any(char::is_control) {
+                    return no("one line at a time in a terminal: type it, then key=return"); // a line break would run it
+                }
                 if a.get("ref").is_none() && a.get("x").is_none() {
                     return no("give the field's number: in the background Windows apps have no cursor");
                 }
@@ -937,6 +954,12 @@ impl Hands {
                 if (web || !url.is_empty()) && !self.in_page(&e) && (bad_address(&want) || bad_address(&text)) {
                     return no("only web addresses and searches go in the address bar");
                 }
+                if console(w) && kind == "fill" {
+                    return no("a command window has no field to fill: use type, then Return");
+                }
+                if console(w) && front() == w {
+                    return no("the person is using that window right now: wait");
+                }
                 if let Some(h) = held(self, Some(&e))? {
                     return Ok(h);
                 }
@@ -944,10 +967,7 @@ impl Hands {
                     self.typed.entry(key).or_default().push_str(&text);
                 }
                 let h = self.handle(&e, w);
-                if class_of(h) == "ConsoleWindowClass" {
-                    if kind == "fill" {
-                        return no("a command window has no field to fill: use type, then Return");
-                    }
+                if console(w) {
                     if front() == w {
                         return no("the person is using that window right now: wait");
                     }
@@ -1072,7 +1092,7 @@ impl Hands {
                 let mut r = match a["kind"].as_str().unwrap_or("") {
                     "windows" => json!({"windows": self.windows()}),
                     "look" => match self.look(win_key(a)?) {
-                        Err(e) if e.starts_with("the window changed while looking") => {
+                        Err(e) if e.starts_with("the window changed while looking") && self.stop.saturating_duration_since(Instant::now()) > Duration::from_secs(9) => {
                             nap(700); // an app made of web pages that just woke up, or a page that was still loading
                             self.look(win_key(a)?)?
                         }

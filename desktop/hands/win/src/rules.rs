@@ -24,7 +24,7 @@ pub fn never(id: &str) -> bool {
 /// Terminals: every Return runs something.
 pub fn terminal(id: &str) -> bool {
     let b = base(id);
-    b.contains("windowsterminal") || b.contains("canonicalgroup") || b.starts_with("ubuntu") || b.starts_with("debian") || b.starts_with("powershell")
+    b.contains("windowsterminal") || b.contains("canonicalgroup") || b.starts_with("ubuntu") || b.contains("debian") || b.contains("kalilinux") || b.contains("powershell")
         || ["cmd", "pwsh", "wt", "conhost", "openconsole", "mintty", "bash", "git-bash", "git-cmd", "wsl", "alacritty", "wezterm-gui", "warp", "hyper", "tabby", "putty", "kitty"].contains(&b.as_str())
 }
 /// Can run any command: needs the person's own extra yes.
@@ -89,6 +89,7 @@ mod tests {
     fn apps() {
         assert!(never(r"C:\Program Files\1Password\app\8\1Password.exe") && never("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel") && never(r"C:\Windows\regedit.exe") && never(r"C:\x\Valnivo Crew.exe") && never(""));
         assert!(!never(r"C:\Windows\System32\notepad.exe") && !never("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App") && !never(r"C:\Windows\explorer.exe"));
+        assert!(strong("Microsoft.PowerShell_8wekyb3d8bbwe!App") && terminal("TheDebianProject.DebianGNULinux_76v4gfsz19hv4!debian"));
         assert!(strong(r"C:\Windows\System32\cmd.exe") && strong("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App") && strong(r"C:\Users\a\AppData\Local\Programs\Microsoft VS Code\Code.exe") && !strong(r"C:\Windows\explorer.exe"));
         assert!(same_app(r"C:\Users\a\AppData\Local\slack\app-4.1.0\slack.exe", r"c:\users\a\appdata\local\slack\slack.exe") && !same_app(r"C:\a\x.exe", r"C:\b\x.exe"));
     }
