@@ -4,6 +4,8 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Valnivo Crew listens while you hold the mic button, so you can talk to your agents.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Valnivo Crew reads gestures and expressions on this device during a voice conversation, only when you turn it on for that conversation. No video is kept.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Valnivo Crew turns what you say into a message for your agent.</string>
   <key>NSAppleEventsUsageDescription</key>

@@ -168,6 +168,8 @@ fn main() {
                 .initialization_script(PAGE_SCRIPT)
                 // on Windows Tauri's own drop handler takes file drops away from the page: let the page get them
                 .disable_drag_drop_handler()
+                // a voice conversation goes on while the person works in other windows: a covered page must not be slowed down or paused
+                .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
                 .on_navigation(move |url| {
                     if stays_inside(url) {
                         return true;
