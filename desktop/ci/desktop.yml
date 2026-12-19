@@ -6,6 +6,7 @@
 # the updater files switched off and released without latest.json, so nothing unsigned is ever offered as an update; people install
 # that version by hand from the release page.
 # Apple and Windows certificates are separate. Until those exist, the first open can still show a system warning.
+# The Mac app is signed with a certificate of our own (ci/mac-sign.sh), so macOS keeps its permissions over an update.
 name: Desktop apps
 
 on:
@@ -59,13 +60,21 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MAC_SIGNING_P12: ${{ matrix.name == 'macos' && secrets.MAC_SIGNING_P12 || '' }}
+          MAC_SIGNING_PASSWORD: ${{ matrix.name == 'macos' && secrets.MAC_SIGNING_PASSWORD || '' }}
+          SIGN: ${{ matrix.name == 'macos' && 'ci/mac-sign.sh build' || '' }}
         run: |
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
-            npx tauri build ${{ matrix.args }}
+            $SIGN npx tauri build ${{ matrix.args }}
           else
             echo "No updater signing key on this repository: building the installers without updater files (manual install only)."
-            npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            $SIGN npx tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
           fi
+      - name: Check the Mac signature
+        if: matrix.name == 'macos' && github.repository == 'valnivo-labs/valnivo-crew-app'
+        run: |
+          ci/mac-sign.sh check "src-tauri/target/universal-apple-darwin/release/bundle/macos/Valnivo Crew.app"
+          for d in src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg; do ci/mac-sign.sh dmg "$d"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: valnivo-console-${{ matrix.name }}
@@ -130,3 +139,5 @@ jobs:
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Valnivo Crew ${VER}" \
               --notes "Valnivo Crew ${VER} for macOS (universal) and Windows (x64). ${NOTE} The app is not signed with an Apple or Windows certificate: the first open can still show a system warning."
           fi
+      - name: Check that the app can download the update
+        run: if [ -f dist/latest.json ]; then node desktop/ci/check-latest.mjs dist; fi
