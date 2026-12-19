@@ -9,6 +9,7 @@ mod control;
 mod hands;
 mod signin;
 mod input_guard;
+mod page;
 mod vnb;
 
 use tauri::{Manager, Url, WebviewUrl, WebviewWindowBuilder};
@@ -137,7 +138,9 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::default()
             // the small windows over the desktop (side by side, Give control): the plugin would bring each new one to the front, into the person's typing
             .with_filter(|label| !label.starts_with("crew-hands") && !label.starts_with("crew-control")).build())
-        .plugin(tauri_plugin_opener::init())
+        // its own script would take every click on a link for a new tab and ask the app to open it, which the page may not: nothing
+        // happened at all. on_new_window below opens them.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -158,7 +161,8 @@ fn main() {
             let handle = app.handle().clone();
             let look = saved_look(app.handle());
             let (r, g, b) = look.bg();
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
+            let here = app.handle().clone();
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(home))
                 .title("Valnivo Crew")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(720.0, 520.0)
@@ -179,10 +183,22 @@ fn main() {
                     }
                     false
                 })
-                .build()?;
+                // a link that asks for a new tab: without this it did nothing on a Mac
+                .on_new_window(move |url, _| {
+                    match page::new_tab(&url) {
+                        page::NewTab::Here => { if let Some(w) = here.get_webview_window("main") { let _ = w.navigate(url); } }
+                        page::NewTab::Browser => { let _ = here.opener().open_url(url.as_str(), None::<&str>); }
+                        page::NewTab::Nowhere => {}
+                    }
+                    tauri::webview::NewWindowResponse::Deny
+                });
+            // Windows saves downloads and shows them by itself
+            #[cfg(target_os = "macos")]
+            let builder = builder.on_download(page::mac::download);
+            let _window = builder.build()?;
             // Theme::Dark does not set the caption color. Windows 11 can still paint a light bar.
             #[cfg(windows)]
-            caption::install(&window, look);
+            caption::install(&_window, look);
             Ok(())
         })
         .run(tauri::generate_context!())
