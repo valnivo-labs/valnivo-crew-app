@@ -40,7 +40,7 @@ swap('        "https" => url.host_str()', '        "http" => url.host_str() == S
 swap("let _ = control::start(app.handle().clone());", ""); swap("vnb::init(app.handle());", "")
 swap("match page::new_tab(&url) {", 'eprintln!("NEW {url} {:?}", page::new_tab(&url)); if page::new_tab(&url) == page::NewTab::Browser { return tauri::webview::NewWindowResponse::Deny; }\n                    match page::new_tab(&url) {')
 swap("let _window = builder.build()?;", """let _window = builder.build()?;
-            { let w = _window.clone(); std::thread::spawn(move || { for k in ["blob", "file", "listen", "away", "here"] { std::thread::sleep(std::time::Duration::from_secs(4)); let _ = w.eval(format!("window.go && go('{k}')")); } std::thread::sleep(std::time::Duration::from_secs(8)); eprintln!("WINDOW AT {}", w.url().map(|u| u.to_string()).unwrap_or_default()); }); }""")
+            { let w = _window.clone(); std::thread::spawn(move || { for k in std::env::var("PROOF").unwrap_or_default().split(' ') { std::thread::sleep(std::time::Duration::from_secs(4)); let _ = w.eval(format!("window.go && go('{k}')")); } std::thread::sleep(std::time::Duration::from_secs(8)); eprintln!("WINDOW AT {}", w.url().map(|u| u.to_string()).unwrap_or_default()); }); }""")
 p.write_text('#![allow(unused_imports, dead_code)]\n' + s, encoding="utf-8")
 c = work / "src-tauri/tauri.conf.json"; t = c.read_text(encoding="utf-8")
 c.write_text(t.replace('"eu.valnivo.crew"', '"eu.valnivo.crewproof"').replace('"productName": "Valnivo Crew"', '"productName": "Crew Proof"').replace('"valnivo-crew"', '"valnivo-crewproof"'), encoding="utf-8")
@@ -55,11 +55,16 @@ exe = out / "bundle/macos/Crew Proof.app/Contents/MacOS/valnivo-console" if mac 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Page); threading.Thread(target=srv.serve_forever, daemon=True).start()
 saved = pathlib.Path.home() / "Downloads"
 for f in saved.glob("crew-proof-*.txt") if saved.exists() else []: f.unlink()
-app = subprocess.Popen([str(exe)], stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"); err = []
-threading.Thread(target=lambda: [(err.append(l), print("app:", l, end="", flush=True)) for l in app.stderr], daemon=True).start()
-end = time.time() + 120
-while time.time() < end and app.poll() is None and not any("WINDOW AT" in l for l in err): time.sleep(.3)
-app.kill(); srv.shutdown()
+err = []
+def run(steps):
+    app = subprocess.Popen([str(exe)], env={**os.environ, "PROOF": steps}, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"); seen = []
+    threading.Thread(target=lambda: [(seen.append(l), err.append(l), print("app:", l, end="", flush=True)) for l in app.stderr], daemon=True).start()
+    end = time.time() + 120
+    while time.time() < end and app.poll() is None and not any("WINDOW AT" in l for l in seen): time.sleep(.3)
+    app.kill(); app.wait()
+# one download for each start: nobody clicks here, and Chromium stops a second download that no click asked for
+run("file"); run("blob listen away here")
+srv.shutdown()
 
 e = "".join(err); files = {f.name: f.read_text() for f in saved.glob("crew-proof-*.txt")} if saved.exists() else {}
 for f in saved.glob("crew-proof-*.txt") if saved.exists() else []: f.unlink()
