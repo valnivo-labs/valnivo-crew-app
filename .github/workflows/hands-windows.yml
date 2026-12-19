@@ -93,3 +93,19 @@ jobs:
           $r = Invoke-RestMethod 'http://127.0.0.1:47614/hands' -Headers @{ Origin = 'https://crew.valnivo.eu' } -TimeoutSec 20
           "ok=$($r.ok) more=$($r.more) os=$($r.os) apps=$($r.apps.Count)"; Stop-Process -Id $p.Id -Force
           if ($r.ok -ne 1) { throw 'the installed app does not answer for side by side' }
+  window:
+    # links for a new tab and downloads in the app's window, as in a browser (ci/webview-proof.py: a copy of the app on a local test page)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build a copy and click in it
+        shell: bash
+        working-directory: desktop
+        env:
+          PYTHONIOENCODING: utf-8
+        run: $(command -v python3 || command -v python) -u ci/webview-proof.py "$RUNNER_TEMP/proof"
