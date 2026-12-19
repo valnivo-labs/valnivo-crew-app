@@ -46,11 +46,10 @@ c = work / "src-tauri/tauri.conf.json"; t = c.read_text(encoding="utf-8")
 c.write_text(t.replace('"eu.valnivo.crew"', '"eu.valnivo.crewproof"').replace('"productName": "Valnivo Crew"', '"productName": "Crew Proof"').replace('"valnivo-crew"', '"valnivo-crewproof"'), encoding="utf-8")
 
 (work / "ci/proof.json").write_text('{"bundle":{"createUpdaterArtifacts":false}}')
-env = {**os.environ, "CARGO_TARGET_DIR": os.environ.get("CARGO_TARGET_DIR", str(work / "target"))}
 if not (work / "node_modules").exists() and (here / "node_modules").exists() and mac: (work / "node_modules").symlink_to(here / "node_modules")
 elif not (work / "node_modules").exists(): subprocess.run("npm ci", shell=True, cwd=work, check=True)
-subprocess.run(f"npx tauri build --debug {'--bundles app' if mac else '--no-bundle'} --config ci/proof.json", shell=True, cwd=work, env=env, check=True)
-out = pathlib.Path(env["CARGO_TARGET_DIR"]) / "debug"
+subprocess.run(f"npx tauri build --debug {'--bundles app' if mac else '--no-bundle'} --config ci/proof.json", shell=True, cwd=work, check=True)
+out = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or work / "src-tauri/target") / "debug"
 exe = out / "bundle/macos/Crew Proof.app/Contents/MacOS/valnivo-console" if mac else out / "valnivo-console.exe"
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Page); threading.Thread(target=srv.serve_forever, daemon=True).start()
